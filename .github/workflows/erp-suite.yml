@@ -8,6 +8,11 @@ name: erp suite
 # run and that run passed -> it stops in seconds before installing anything. A new sha, or a last
 # run that failed -> the full suite runs. A red run stays red until a new commit passes.
 #
+# HARD RULE for every step that touches a secret: never print it, never upload it.
+# No echo, no cat, no set -x, no artifact, no log line that contains OTLBX_DEPLOY_KEY /
+# ERP_DEPLOY_KEY or the key it decodes to. This repository is public, and it holds the secrets
+# that can read the private repos: a write path into this repo is a read path into those.
+#
 # Public log rule: aggregate numbers only. The full phpunit output stays on the runner, is never
 # printed and never uploaded. No artifacts.
 
