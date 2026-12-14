@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: branch of the private repo
+        description: branch or commit sha in the private repo
         required: false
         default: main
       show_failing_names:
@@ -82,17 +82,25 @@ jobs:
       - name: Read the private repo HEAD (no clone)
         run: |
           set -euo pipefail
-          SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+          if [ "${#REF}" -eq 40 ] && ! printf '%s' "$REF" | grep -q '[^0-9a-f]'; then
+            SHA=$REF
+          else
+            SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
+            [ -n "$SHA" ] || SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+          fi
           [ -n "$SHA" ] || { echo "could not read $REF from the private repo"; exit 1; }
           echo "HEAD_SHA=$SHA" >> "$GITHUB_ENV"
           echo "private $REF: $SHA"
+
+      - name: Ref slug for the state cache
+        run: echo "REF_SLUG=$(printf '%s' \"$REF\" | tr '/' '-')" >> "$GITHUB_ENV"
 
       - name: Restore the last checked state
         uses: actions/cache/restore@v4
         with:
           path: state
-          key: erp-suite-state-${{ github.run_id }}
-          restore-keys: erp-suite-state-
+          key: erp-suite-state-${{ env.REF_SLUG }}-${{ github.run_id }}
+          restore-keys: erp-suite-state-${{ env.REF_SLUG }}-
 
       - name: Decide whether this commit needs a run
         id: decide
@@ -113,7 +121,10 @@ jobs:
         if: steps.decide.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch "$REF" "git@github.com:${PRIVATE_REPO}.git" src
+          if ! git clone --depth 1 --branch "$REF" "git@github.com:${PRIVATE_REPO}.git" src 2>/dev/null; then
+            git clone "git@github.com:${PRIVATE_REPO}.git" src
+            git -C src checkout --detach "$REF"
+          fi
           cd src
           echo "COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "commit: $(git rev-parse HEAD)"
@@ -258,4 +269,4 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: state
-          key: erp-suite-state-${{ github.run_id }}
+          key: erp-suite-state-${{ env.REF_SLUG }}-${{ github.run_id }}
