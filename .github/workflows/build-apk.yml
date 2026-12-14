@@ -28,13 +28,30 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'branch or full 40-character sha in the private repo'
+        description: 'branch or full 40-character sha in the private repo (used for every app unless overridden)'
         required: true
         default: '1d566c1d'
+      app:
+        description: 'which app(s) to build'
+        type: choice
+        options: [all, driver, customer, admin]
+        default: all
       run_gate:
         description: 'run the Flutter test gate before signing (no APK from red code)'
         type: boolean
         default: true
+      customer_ref:
+        description: 'optional ref for the customer app only (empty = use ref)'
+        required: false
+        default: ''
+      driver_ref:
+        description: 'optional ref for the driver app only (empty = use ref)'
+        required: false
+        default: ''
+      admin_ref:
+        description: 'optional ref for the admin app only (empty = use ref)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -132,23 +149,42 @@ jobs:
             -alias otlbx 2>/dev/null | grep -E 'Alias name|Entry type' || {
               echo "the keystore did not open with the stored password, or the alias otlbx is not in it"; exit 1; }
 
-      - name: Build the three release APKs
+      - name: Build the release APK(s)
         env:
           OTLBX_KEYSTORE_FILE: ${{ runner.temp }}/keys/otlbx-release.jks
           OTLBX_KEYSTORE_PASSWORD: ${{ secrets.OTLBX_KEYSTORE_PASSWORD }}
           OTLBX_KEY_ALIAS: otlbx
+          WHICH: ${{ inputs.app }}
+          REF_CUSTOMER: ${{ inputs.customer_ref }}
+          REF_DRIVER: ${{ inputs.driver_ref }}
+          REF_ADMIN: ${{ inputs.admin_ref }}
         run: |
           set -uo pipefail
-          cd /tmp/app/mobile
+          if [ "$WHICH" = "all" ]; then APPS="customer driver admin"; else APPS="$WHICH"; fi
+          cd /tmp/app
           mkdir -p /tmp/dist
-          for app in customer driver admin; do
-            echo "=== building $app"
-            ( cd packages/otlbx_shared && flutter pub get > /dev/null ) || { echo "$app: pub get failed for the shared package"; exit 1; }
-            ( cd "apps/$app" && flutter pub get > /dev/null ) || { echo "$app: pub get failed"; exit 1; }
-            ( cd "apps/$app" && flutter build apk --release ) 2>&1 | tail -12
-            APK="apps/$app/build/app/outputs/flutter-apk/app-release.apk"
+          for app in $APPS; do
+            # Each app can be pinned to its own ref; empty means the shared one already checked out.
+            case "$app" in
+              customer) OWN="$REF_CUSTOMER" ;;
+              driver) OWN="$REF_DRIVER" ;;
+              admin) OWN="$REF_ADMIN" ;;
+            esac
+            if [ -n "$OWN" ]; then
+              echo "=== $app pinned to $OWN"
+              git fetch --quiet origin "$OWN" 2>/dev/null || true
+              git checkout --quiet "$OWN" || { echo "$app: could not check out $OWN"; exit 1; }
+            else
+              git checkout --quiet "$APP_SHA"
+            fi
+            APP_SHA_ACTUAL=$(git rev-parse HEAD)
+            echo "=== building $app at $APP_SHA_ACTUAL"
+            ( cd mobile/packages/otlbx_shared && flutter pub get > /dev/null ) || { echo "$app: pub get failed for the shared package"; exit 1; }
+            ( cd "mobile/apps/$app" && flutter pub get > /dev/null ) || { echo "$app: pub get failed"; exit 1; }
+            ( cd "mobile/apps/$app" && flutter build apk --release ) 2>&1 | tail -12
+            APK="mobile/apps/$app/build/app/outputs/flutter-apk/app-release.apk"
             [ -f "$APK" ] || { echo "$app: no APK produced"; exit 1; }
-            cp "$APK" "/tmp/dist/otlbx-$app-${APP_SHA:0:8}.apk"
+            cp "$APK" "/tmp/dist/otlbx-$app-${APP_SHA_ACTUAL:0:8}.apk"
           done
           ls -l /tmp/dist
 
