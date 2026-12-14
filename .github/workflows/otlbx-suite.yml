@@ -54,7 +54,7 @@ jobs:
   php-suite:
     runs-on: ubuntu-latest
     concurrency:
-      group: php-suite-${{ github.ref }}
+      group: php-suite-${{ github.ref }}-${{ inputs.ref || inputs.flutter_ref || 'scheduled' }}
       cancel-in-progress: true
     timeout-minutes: 120
     env:
@@ -307,10 +307,282 @@ jobs:
           path: state
           key: suite-state-${{ env.REF_SLUG }}-${{ github.run_id }}
 
+  mysql-suite:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: mysql-suite-${{ github.ref }}-${{ inputs.ref || inputs.flutter_ref || 'scheduled' }}
+      cancel-in-progress: true
+    timeout-minutes: 120
+    # The local gate certifies on SQLite; production is MariaDB. This job closes part of that gap:
+    # phpunit.mysql.xml covers tests/Feature only (that config has no Unit suite).
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "1"
+          MARIADB_DATABASE: flow_builder_v2_test
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      PRIVATE_REPO: elqady98/delivery-marketplace-laravel-ci
+      REF: ${{ inputs.ref || 'main' }}
+      SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
+      SHOW_MESSAGES: ${{ inputs.show_failure_messages && 'true' || 'false' }}
+    steps:
+      - name: Load the read-only deploy key
+        env:
+          KEY_B64: ${{ secrets.OTLBX_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEY_B64" ] || { echo "secret OTLBX_DEPLOY_KEY is empty"; exit 1; }
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s' "$KEY_B64" | base64 -d > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Read the private repo HEAD (no clone)
+        run: |
+          set -euo pipefail
+          if [ "${#REF}" -eq 40 ] && ! printf '%s' "$REF" | grep -q '[^0-9a-f]'; then
+            SHA=$REF
+          else
+            SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
+            [ -n "$SHA" ] || SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+          fi
+          [ -n "$SHA" ] || { echo "could not read $REF from the private repo"; exit 1; }
+          echo "HEAD_SHA=$SHA" >> "$GITHUB_ENV"
+          echo "private $REF: $SHA"
+
+      - name: Ref slug for the state cache
+        run: echo "REF_SLUG=$(printf '%s' \"$REF\" | tr '/' '-')" >> "$GITHUB_ENV"
+
+      - name: Restore the last checked state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: mysql-state-${{ env.REF_SLUG }}-${{ github.run_id }}
+          restore-keys: mysql-state-${{ env.REF_SLUG }}-
+
+      - name: Decide whether this commit needs a run
+        id: decide
+        run: |
+          set -euo pipefail
+          # A stored verdict only counts if the logic that produced it is this logic. Bump
+          # VERDICT_VERSION whenever the verdict rules change: every stored state is then
+          # ignored automatically instead of being trusted as a pass it never earned.
+          VERDICT_VERSION=2
+          LAST_SHA=$(cat state/sha 2>/dev/null || echo none)
+          LAST_STATUS=$(cat state/status 2>/dev/null || echo none)
+          LAST_REF=$(cat state/ref 2>/dev/null || echo none)
+          LAST_VERSION=$(cat state/verdict_version 2>/dev/null || echo 0)
+          echo "stored verdict: sha=$LAST_SHA status=$LAST_STATUS version=$LAST_VERSION (current $VERDICT_VERSION)"
+          if [ "$LAST_SHA" = "$HEAD_SHA" ] && [ "$LAST_REF" = "$REF" ] && [ "$LAST_STATUS" = "pass" ] && [ "$LAST_VERSION" = "$VERDICT_VERSION" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "unchanged: $REF at $HEAD_SHA already passed - stopping before any install"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "running the suite: head=$HEAD_SHA last=$LAST_SHA last_status=$LAST_STATUS"
+          fi
+
+      - name: Clone the private repo (read-only)
+        if: steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          if ! git clone --depth 1 --branch "$REF" "git@github.com:${PRIVATE_REPO}.git" src 2>/dev/null; then
+            git clone "git@github.com:${PRIVATE_REPO}.git" src
+            git -C src checkout --detach "$REF"
+          fi
+          cd src
+          echo "COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "commit: $(git rev-parse HEAD)"
+
+      - name: Setup PHP 8.4
+        if: steps.decide.outputs.skip != 'true'
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3, fileinfo, bcmath, openssl, curl, gd, dom, xml, zip, intl
+          coverage: none
+          tools: composer:v2
+
+      - name: Setup Node 20
+        if: steps.decide.outputs.skip != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install PHP dependencies
+        if: steps.decide.outputs.skip != 'true'
+        working-directory: src
+        run: |
+          cp -n .env.example .env
+          composer install --prefer-dist --no-interaction --no-progress
+          php artisan key:generate --ansi
+
+      - name: Install and build front-end assets
+        if: steps.decide.outputs.skip != 'true'
+        working-directory: src
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run the full PHP suite in shards (output stays on the runner)
+        if: steps.decide.outputs.skip != 'true'
+        working-directory: src
+        run: |
+          set +e
+          php artisan config:clear > /dev/null 2>&1
+          # One long phpunit process dies mid-run ("Premature end of PHP process", seen on the first
+          # two runs at PublicUrlHostTest). The repo's own local gate shards for the same reason:
+          # separate processes, separate junit files, one crashed shard fails by name instead of
+          # taking the whole run with it.
+          SHARDS=8
+          mapfile -t FILES < <(find tests/Feature -name '*Test.php' | sort)
+          TOTAL=${#FILES[@]}
+          echo "suite: tests/Feature only (phpunit.mysql.xml, MariaDB)"
+          echo "test files: $TOTAL in $SHARDS shards"
+          for i in $(seq 0 $((SHARDS-1))); do
+            LIST=/tmp/shard-$i.list
+            : > "$LIST"
+            for ((j=i; j<TOTAL; j+=SHARDS)); do printf '%s\n' "${FILES[$j]}" >> "$LIST"; done
+            START=$(date +%s)
+            timeout 1500 vendor/bin/phpunit -c phpunit.mysql.xml --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+            RC=$?
+            if ! grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out"; then
+              # The process was killed rather than the tests failing (seen as "Premature end of
+              # PHP process"). Killing is random, so one retry separates a kill from a real failure.
+              echo "shard $i: no summary (exit=$RC) - retrying once"
+              rm -f "/tmp/junit-$i.xml"
+              timeout 1500 vendor/bin/phpunit -c phpunit.mysql.xml --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+              RC=$?
+            fi
+            SECS=$(( $(date +%s) - START ))
+            if grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out"; then SUM=summary; else SUM=no-summary; fi
+            echo "shard $i: exit=$RC ${SECS}s $SUM"
+          done
+          echo "output lines kept on the runner: $(cat /tmp/phpunit-*.out 2>/dev/null | wc -l)"
+          grep -m3 -E '^(PHP Fatal error|PHP Parse error|Fatal error|Uncaught)' /tmp/phpunit-*.out 2>/dev/null | cut -c1-200 || true
+          exit 0
+
+      - name: Report the numbers
+        if: always() && steps.decide.outputs.skip != 'true'
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, xml.etree.ElementTree as ET
+          sha = os.environ.get("COMMIT_SHA", "?")
+          show = os.environ.get("SHOW_NAMES", "false") == "true"
+          os.makedirs("state", exist_ok=True)
+          open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
+          open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
+          open("state/verdict_version", "w").write("2\n")
+          files = sorted(glob.glob("/tmp/junit-*.xml"))
+          tests = fails = errs = skips = 0
+          assertions = 0
+          seconds = 0.0
+          names = []
+          messages = []
+          lastlines = []
+          shards_done = 0
+          for f in files:
+              try:
+                  root = ET.parse(f).getroot()
+              except Exception:
+                  continue
+              shards_done += 1
+              for suite in root.iter("testsuite"):
+                  if suite.findall("testcase"):
+                      try:
+                          assertions += int(suite.get("assertions") or 0)
+                      except ValueError:
+                          pass
+                      try:
+                          seconds += float(suite.get("time") or 0)
+                      except ValueError:
+                          pass
+              for case in root.iter("testcase"):
+                  tests += 1
+                  bad = False
+                  if case.find("failure") is not None:
+                      fails += 1
+                      bad = True
+                  elif case.find("error") is not None:
+                      errs += 1
+                      bad = True
+                  if case.find("skipped") is not None:
+                      skips += 1
+                  if bad:
+                      nm = (case.get("name") or "").split(" with data set")[0]
+                      label = "%s::%s" % (case.get("classname") or "", nm)
+                      names.append(label)
+                      node = case.find("failure")
+                      if node is None:
+                          node = case.find("error")
+                      raw = (node.text or "").strip() if node is not None else ""
+                      first = " / ".join([x.strip() for x in raw.splitlines()[:3] if x.strip()])
+                      first = re.sub(r"\d{3,}", "#", first)[:200]
+                      messages.append("%s -> %s" % (label, first))
+                  tail = ""
+                  for ln in reversed(raw.splitlines()):
+                      if ln.strip():
+                          tail = ln.strip()
+                          break
+                  tail = re.sub(r"\d{3,}", "#", tail)[:200]
+                  lastlines.append("%s -> %s" % (label, tail))
+          expected = 8
+          crashed = expected - shards_done
+          ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
+          open("state/status", "w").write(("pass" if ok else "fail") + "\n")
+          if ok:
+              verdict = "PASS"
+          elif fails > 0 or errs > 0:
+              verdict = "FAIL"
+          else:
+              verdict = "NO RESULT"
+          print("=== SUITE RESULT ===")
+          print("commit:", sha)
+          print("shards_with_result:", shards_done, "of", expected)
+          print("tests:", tests)
+          print("assertions:", assertions)
+          print("failures:", fails)
+          print("errors:", errs)
+          print("skipped:", skips)
+          print("time_s:", round(seconds, 1))
+          print("verdict:", verdict)
+          if crashed:
+              print("not measured: %d shard(s) produced no junit even after a retry - that is NO RESULT, not a test failure" % crashed)
+          if messages and os.environ.get("SHOW_MESSAGES", "false") == "true":
+              print("failure messages (numbers with 3+ digits masked, 200 chars max):")
+              for m in sorted(set(messages))[:60]:
+                  print(" -", m)
+              print("assertion summary lines (the last line of each message):")
+              for m in sorted(set(lastlines))[:60]:
+                  print(" =", m)
+          if names and show:
+              print("failing (names only):")
+              for n in sorted(set(names))[:60]:
+                  print(" -", n)
+          elif names:
+              print("failing names withheld (public log); dispatch with show_failing_names to print class::method")
+          raise SystemExit(0 if ok else 1)
+          PY
+
+      - name: Remember this commit's verdict
+        if: always() && steps.decide.outputs.skip != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: mysql-state-${{ env.REF_SLUG }}-${{ github.run_id }}
+
   flutter-suite:
     runs-on: ubuntu-latest
     concurrency:
-      group: flutter-suite-${{ github.ref }}
+      group: flutter-suite-${{ github.ref }}-${{ inputs.ref || inputs.flutter_ref || 'scheduled' }}
       cancel-in-progress: true
     timeout-minutes: 180
     env:
