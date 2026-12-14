@@ -55,3 +55,12 @@ MariaDB side was measured too.
 
 **Rule:** the reference check on MariaDB is a local run against a clean clone. A CI job that never
 reaches a verdict is not evidence of either outcome, and it is not counted as one.
+
+## 6. Test logs and APKs need different delivery rules
+
+The "zero artifacts" rule was written for test suites, where a log is a leak with no upside. An APK
+is the opposite: it is the thing the build exists to produce, so it has to leave the runner.
+
+**Rule:** the test workflows upload nothing. The APK build uploads artifacts and never creates a
+release asset - an artifact needs a signed-in GitHub account to download, while a release asset is a
+plain public link. Artifacts are kept for seven days.
