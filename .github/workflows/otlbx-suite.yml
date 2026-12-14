@@ -128,13 +128,19 @@ jobs:
         if: steps.decide.outputs.skip != 'true'
         working-directory: src
         run: |
-          set -uo pipefail
-          php artisan config:clear > /dev/null
+          set +e
+          php artisan config:clear > /dev/null 2>&1
           vendor/bin/phpunit --colors=never --log-junit /tmp/junit.xml > /tmp/phpunit.out 2>&1
-          echo "PHPUNIT_RC=$?" >> "$GITHUB_ENV"
+          RC=$?
+          echo "PHPUNIT_RC=$RC" >> "$GITHUB_ENV"
+          echo "suite exit code: $RC"
+          # safe diagnostics only: error headers, never test output or data rows
+          grep -m3 -E '^(PHP Fatal error|PHP Parse error|Fatal error|Error:|Uncaught|vendor/bin/phpunit: )' /tmp/phpunit.out | cut -c1-300 || true
+          echo "output lines kept on the runner: $(wc -l < /tmp/phpunit.out)"
+          exit 0
 
       - name: Report the numbers
-        if: steps.decide.outputs.skip != 'true'
+        if: always() && steps.decide.outputs.skip != 'true'
         run: |
           python3 - <<'PY'
           import os, xml.etree.ElementTree as ET
