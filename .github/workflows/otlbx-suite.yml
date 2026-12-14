@@ -124,74 +124,88 @@ jobs:
           npm ci
           npm run build
 
-      - name: Run the full PHP suite (output stays on the runner)
+      - name: Run the full PHP suite in shards (output stays on the runner)
         if: steps.decide.outputs.skip != 'true'
         working-directory: src
         run: |
           set +e
           php artisan config:clear > /dev/null 2>&1
-          vendor/bin/phpunit --colors=never --log-junit /tmp/junit.xml > /tmp/phpunit.out 2>&1
-          RC=$?
-          echo "PHPUNIT_RC=$RC" >> "$GITHUB_ENV"
-          echo "suite exit code: $RC"
-          # safe diagnostics only: error headers, never test output or data rows
-          grep -m3 -E '^(PHP Fatal error|PHP Parse error|Fatal error|Error:|Uncaught|vendor/bin/phpunit: )' /tmp/phpunit.out | cut -c1-300 || true
-          echo "output lines kept on the runner: $(wc -l < /tmp/phpunit.out)"
+          # One long phpunit process dies mid-run ("Premature end of PHP process", seen on the first
+          # two runs at PublicUrlHostTest). The repo's own local gate shards for the same reason:
+          # separate processes, separate junit files, one crashed shard fails by name instead of
+          # taking the whole run with it.
+          SHARDS=8
+          mapfile -t FILES < <(find tests/Unit tests/Feature -name '*Test.php' | sort)
+          TOTAL=${#FILES[@]}
+          echo "test files: $TOTAL in $SHARDS shards"
+          for i in $(seq 0 $((SHARDS-1))); do
+            LIST=/tmp/shard-$i.list
+            : > "$LIST"
+            for ((j=i; j<TOTAL; j+=SHARDS)); do printf '%s\n' "${FILES[$j]}" >> "$LIST"; done
+            START=$(date +%s)
+            timeout 1500 vendor/bin/phpunit -c phpunit.xml --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+            RC=$?
+            SECS=$(( $(date +%s) - START ))
+            if grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out"; then SUM=summary; else SUM=no-summary; fi
+            echo "shard $i: exit=$RC ${SECS}s $SUM"
+          done
+          echo "output lines kept on the runner: $(cat /tmp/phpunit-*.out 2>/dev/null | wc -l)"
+          grep -m3 -E '^(PHP Fatal error|PHP Parse error|Fatal error|Uncaught)' /tmp/phpunit-*.out 2>/dev/null | cut -c1-200 || true
           exit 0
 
       - name: Report the numbers
         if: always() && steps.decide.outputs.skip != 'true'
         run: |
           python3 - <<'PY'
-          import os, xml.etree.ElementTree as ET
+          import glob, os, xml.etree.ElementTree as ET
           sha = os.environ.get("COMMIT_SHA", "?")
-          rc = os.environ.get("PHPUNIT_RC", "?")
           show = os.environ.get("SHOW_NAMES", "false") == "true"
           os.makedirs("state", exist_ok=True)
-          with open("state/sha", "w") as f:
-              f.write(os.environ.get("HEAD_SHA", "?") + "\n")
-          with open("state/ref", "w") as f:
-              f.write(os.environ.get("REF", "?") + "\n")
-          try:
-              root = ET.parse("/tmp/junit.xml").getroot()
-          except Exception:
-              open("state/status", "w").write("fail\n")
-              print("=== SUITE RESULT ===")
-              print("commit:", sha)
-              print("verdict: NO RESULT (no junit summary; the suite never finished)")
-              raise SystemExit(1)
+          open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
+          open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
+          files = sorted(glob.glob("/tmp/junit-*.xml"))
           tests = fails = errs = skips = 0
           assertions = 0
           seconds = 0.0
           names = []
-          for suite in root.iter("testsuite"):
-              if suite.findall("testcase"):
-                  try:
-                      assertions += int(suite.get("assertions") or 0)
-                  except ValueError:
-                      pass
-                  try:
-                      seconds += float(suite.get("time") or 0)
-                  except ValueError:
-                      pass
-          for case in root.iter("testcase"):
-              tests += 1
-              bad = False
-              if case.find("failure") is not None:
-                  fails += 1
-                  bad = True
-              elif case.find("error") is not None:
-                  errs += 1
-                  bad = True
-              if case.find("skipped") is not None:
-                  skips += 1
-              if bad:
-                  nm = (case.get("name") or "").split(" with data set")[0]
-                  names.append("%s::%s" % (case.get("classname") or "", nm))
-          ok = (rc == "0" and fails == 0 and errs == 0)
+          shards_done = 0
+          for f in files:
+              try:
+                  root = ET.parse(f).getroot()
+              except Exception:
+                  continue
+              shards_done += 1
+              for suite in root.iter("testsuite"):
+                  if suite.findall("testcase"):
+                      try:
+                          assertions += int(suite.get("assertions") or 0)
+                      except ValueError:
+                          pass
+                      try:
+                          seconds += float(suite.get("time") or 0)
+                      except ValueError:
+                          pass
+              for case in root.iter("testcase"):
+                  tests += 1
+                  bad = False
+                  if case.find("failure") is not None:
+                      fails += 1
+                      bad = True
+                  elif case.find("error") is not None:
+                      errs += 1
+                      bad = True
+                  if case.find("skipped") is not None:
+                      skips += 1
+                  if bad:
+                      nm = (case.get("name") or "").split(" with data set")[0]
+                      names.append("%s::%s" % (case.get("classname") or "", nm))
+          expected = 8
+          crashed = expected - shards_done
+          ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
           open("state/status", "w").write(("pass" if ok else "fail") + "\n")
           print("=== SUITE RESULT ===")
           print("commit:", sha)
+          print("shards_with_result:", shards_done, "of", expected)
           print("tests:", tests)
           print("assertions:", assertions)
           print("failures:", fails)
@@ -201,7 +215,7 @@ jobs:
           print("verdict:", "PASS" if ok else "FAIL")
           if names and show:
               print("failing (names only):")
-              for n in sorted(set(names))[:50]:
+              for n in sorted(set(names))[:60]:
                   print(" -", n)
           elif names:
               print("failing names withheld (public log); dispatch with show_failing_names to print class::method")
