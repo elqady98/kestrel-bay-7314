@@ -96,10 +96,16 @@ jobs:
         id: decide
         run: |
           set -euo pipefail
+          # A stored verdict only counts if the logic that produced it is this logic. Bump
+          # VERDICT_VERSION whenever the verdict rules change: every stored state is then
+          # ignored automatically instead of being trusted as a pass it never earned.
+          VERDICT_VERSION=2
           LAST_SHA=$(cat state/sha 2>/dev/null || echo none)
           LAST_STATUS=$(cat state/status 2>/dev/null || echo none)
           LAST_REF=$(cat state/ref 2>/dev/null || echo none)
-          if [ "$LAST_SHA" = "$HEAD_SHA" ] && [ "$LAST_REF" = "$REF" ] && [ "$LAST_STATUS" = "pass" ]; then
+          LAST_VERSION=$(cat state/verdict_version 2>/dev/null || echo 0)
+          echo "stored verdict: sha=$LAST_SHA status=$LAST_STATUS version=$LAST_VERSION (current $VERDICT_VERSION)"
+          if [ "$LAST_SHA" = "$HEAD_SHA" ] && [ "$LAST_REF" = "$REF" ] && [ "$LAST_STATUS" = "pass" ] && [ "$LAST_VERSION" = "$VERDICT_VERSION" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "unchanged: $REF at $HEAD_SHA already passed - stopping before any install"
           else
@@ -196,6 +202,7 @@ jobs:
           os.makedirs("state", exist_ok=True)
           open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
           open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
+          open("state/verdict_version", "w").write("2\n")
           files = sorted(glob.glob("/tmp/junit-*.xml"))
           tests = fails = errs = skips = 0
           assertions = 0
@@ -320,10 +327,16 @@ jobs:
         id: decide
         run: |
           set -euo pipefail
+          # A stored verdict only counts if the logic that produced it is this logic. Bump
+          # VERDICT_VERSION whenever the verdict rules change: every stored state is then
+          # ignored automatically instead of being trusted as a pass it never earned.
+          VERDICT_VERSION=2
           LAST_SHA=$(cat state/sha 2>/dev/null || echo none)
           LAST_STATUS=$(cat state/status 2>/dev/null || echo none)
           LAST_REF=$(cat state/ref 2>/dev/null || echo none)
-          if [ "$LAST_SHA" = "$HEAD_SHA" ] && [ "$LAST_REF" = "$REF" ] && [ "$LAST_STATUS" = "pass" ]; then
+          LAST_VERSION=$(cat state/verdict_version 2>/dev/null || echo 0)
+          echo "stored verdict: sha=$LAST_SHA status=$LAST_STATUS version=$LAST_VERSION (current $VERDICT_VERSION)"
+          if [ "$LAST_SHA" = "$HEAD_SHA" ] && [ "$LAST_REF" = "$REF" ] && [ "$LAST_STATUS" = "pass" ] && [ "$LAST_VERSION" = "$VERDICT_VERSION" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "unchanged: $REF at $HEAD_SHA already passed - stopping before any install"
           else
@@ -401,6 +414,7 @@ jobs:
           os.makedirs("state", exist_ok=True)
           open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
           open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
+          open("state/verdict_version", "w").write("2\n")
           total = passed = failed = 0
           names = []
           apps = []
