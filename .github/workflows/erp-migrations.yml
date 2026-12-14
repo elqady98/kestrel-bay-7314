@@ -1,0 +1,180 @@
+name: erp migrations
+
+# One question only: do the migrations run clean on a fresh MariaDB, with no tests involved?
+# The suite answers a different question (does the code behave), and a suite failure says nothing
+# about whether a migration will apply to a database that already holds real rows.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'branch or full 40-character sha in the private repo'
+        required: true
+        default: 'main'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: erp-migrations-${{ github.ref }}-${{ inputs.ref || 'scheduled' }}
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # The private repo is cloned at run time with a read-only deploy key. Nothing is pushed back.
+    # RULE: never print or upload a secret; no set -x anywhere in this file.
+    # RULE: this job prints migration names and error text only - no row data, no fixtures.
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: erp_fresh
+          MARIADB_USER: erp
+          MARIADB_PASSWORD: erp
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      PRIVATE_REPO: elqady4/otlbx-erp
+      REF: ${{ inputs.ref || 'main' }}
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: erp_fresh
+      DB_USERNAME: root
+      DB_PASSWORD: root
+    steps:
+      - name: Load the read-only deploy key
+        env:
+          KEY_B64: ${{ secrets.ERP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEY_B64" ] || { echo "secret ERP_DEPLOY_KEY is empty"; exit 1; }
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s' "$KEY_B64" | base64 -d > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Read the private repo HEAD (no clone)
+        run: |
+          set -euo pipefail
+          if [ "${#REF}" -eq 40 ] && ! printf '%s' "$REF" | grep -q '[^0-9a-f]'; then
+            SHA=$REF
+          else
+            SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
+            [ -n "$SHA" ] || SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+          fi
+          if [ -z "$SHA" ] && printf '%s' "$REF" | grep -qE '^[0-9a-f]{7,39}$'; then
+            echo "\"$REF\" looks like a short sha; pass a full 40-character sha or a branch name"
+            exit 1
+          fi
+          [ -n "$SHA" ] || { echo "could not read $REF from the private repo"; exit 1; }
+          echo "HEAD_SHA=$SHA" >> "$GITHUB_ENV"
+          echo "private $REF: $SHA"
+
+      - name: Clone the private repo (read-only)
+        run: |
+          set -euo pipefail
+          git clone --quiet "git@github.com:${PRIVATE_REPO}.git" /tmp/app
+          cd /tmp/app
+          git checkout --quiet "$HEAD_SHA"
+          echo "cloned $HEAD_SHA"
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, intl, pdo_mysql, bcmath, gd, zip, xml, sqlite3
+          coverage: none
+
+      - name: Install PHP dependencies
+        working-directory: /tmp/app
+        env:
+          COMPOSER_PROCESS_TIMEOUT: 0
+          COMPOSER_NO_INTERACTION: 1
+          COMPOSER_NO_AUDIT: 1
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Prepare the app for artisan (no secrets printed)
+        working-directory: /tmp/app
+        run: |
+          set -euo pipefail
+          cp .env.example .env 2>/dev/null || printf '%s\n' 'APP_NAME=erp' > .env
+          php artisan key:generate --force > /dev/null 2>&1 || true
+          php artisan config:clear > /dev/null 2>&1 || true
+          echo "database in use: $DB_DATABASE on $DB_HOST:$DB_PORT"
+
+      - name: Confirm the database is empty
+        run: |
+          set -euo pipefail
+          php -r '$pdo = new PDO("mysql:host=" . getenv("DB_HOST") . ";port=" . getenv("DB_PORT"), getenv("DB_USERNAME"), getenv("DB_PASSWORD")); $n = $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = " . $pdo->quote(getenv("DB_DATABASE")))->fetchColumn(); echo "tables before migrate: " . $n . PHP_EOL;'
+          php -r '$pdo = new PDO("mysql:host=" . getenv("DB_HOST") . ";port=" . getenv("DB_PORT"), getenv("DB_USERNAME"), getenv("DB_PASSWORD")); $n = $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = " . $pdo->quote(getenv("DB_DATABASE")))->fetchColumn(); exit(((int) $n) === 0 ? 0 : 1);' \
+            || { echo "the database was not empty - a migration result would not mean anything"; exit 1; }
+
+      - name: Run the migrations, one batch, no tests
+        working-directory: /tmp/app
+        run: |
+          set -uo pipefail
+          php artisan migrate --force --no-interaction 2>&1 | tee /tmp/migrate.out
+          RC=${PIPESTATUS[0]}
+          echo "migrate exit=$RC"
+
+      - name: Report each migration by name
+        working-directory: /tmp/app
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, re
+          text = ""
+          if os.path.exists("/tmp/migrate.out"):
+              text = open("/tmp/migrate.out", encoding="utf-8", errors="replace").read()
+
+          # Keep migration filenames intact (they are the answer), mask everything that could be data.
+          names = {}
+
+          def protect(m):
+              key = "@@M%d@@" % len(names)
+              names[key] = m.group(0)
+              return key
+
+          text = re.sub(r"\d{4}_\d{2}_\d{2}_\d{6}_[A-Za-z0-9_]+", protect, text)
+          text = re.sub(r"'[^']*[0-9 ][^']*'", "'...'", text)
+          text = re.sub(r"\d{3,}", "#", text)
+          for key, value in names.items():
+              text = text.replace(key, value)
+
+          print("=== MIGRATION RESULT ===")
+          print("commit:", os.environ.get("HEAD_SHA", "?"))
+          lines = [l.rstrip() for l in text.splitlines()]
+          for prefix in ("010000", "020000", "030000", "040000"):
+              hits = [l for l in lines if prefix in l]
+              if not hits:
+                  print("migration %s: NOT MENTIONED in the output" % prefix)
+                  continue
+              for h in hits:
+                  print("migration %s: %s" % (prefix, h.strip()[:200]))
+          errors = [l for l in lines if re.search(r"(?i)error|exception|SQLSTATE|fail", l)]
+          print("error lines:", len(errors))
+          for e in errors[:15]:
+              print(" !", e.strip()[:300])
+          print("lines mentioning DONE:", len([l for l in lines if "DONE" in l]))
+          print("--- last 60 lines of the migrate output (values masked) ---")
+          for l in lines[-60:]:
+              print("  |", l[:200])
+          PY
+
+      - name: Confirm what landed in the schema
+        working-directory: /tmp/app
+        if: always()
+        run: |
+          set -uo pipefail
+          php artisan migrate:status 2>&1 | tail -80 | sed -E "s/'[^']*[0-9 ][^']*'/'...'/g" | sed -E 's/[0-9]{3,}/#/g' || true
+          php -r '$pdo = new PDO("mysql:host=" . getenv("DB_HOST") . ";port=" . getenv("DB_PORT"), getenv("DB_USERNAME"), getenv("DB_PASSWORD")); $n = $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = " . $pdo->quote(getenv("DB_DATABASE")))->fetchColumn(); echo "tables after migrate: " . $n . PHP_EOL;'
