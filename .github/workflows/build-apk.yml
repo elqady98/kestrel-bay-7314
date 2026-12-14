@@ -123,14 +123,25 @@ jobs:
       - name: Gate - the Flutter tests must be green before anything is signed
         if: ${{ inputs.run_gate }}
         working-directory: /tmp/app/mobile
-        env:
-          TZ: UTC
         run: |
           set -uo pipefail
-          bash tool/test.sh 2>&1 | tail -40
-          RC=${PIPESTATUS[0]}
-          echo "gate exit=$RC"
-          exit $RC
+          # The shared package comes first: the apps depend on it by path. There is no pubspec at
+          # mobile/ itself, so the gate has to walk into each project. tool/test.sh is the repo's
+          # own runner and pins TZ=UTC, which is the timezone the goldens were generated in;
+          # calling flutter test directly makes goldens fail by the UTC offset.
+          FAIL=0
+          for proj in packages/otlbx_shared apps/customer apps/driver apps/admin; do
+            NAME=$(basename "$proj")
+            echo "== gate $NAME"
+            ( cd "$proj" && flutter pub get > "/tmp/pubget-$NAME.out" 2>&1 ) || {
+              echo "$NAME: pub get failed"; grep -m6 -E '^(Error|Because|Failed|Could not|Unable)' "/tmp/pubget-$NAME.out" | cut -c1-200; FAIL=1; continue; }
+            ( cd "$proj" && FLUTTER="$(command -v flutter)" timeout 1800 bash ../../tool/test.sh 2>&1 | tail -25 )
+            RC=${PIPESTATUS[0]}
+            echo "$NAME: test exit=$RC"
+            [ "$RC" -eq 0 ] || FAIL=1
+          done
+          echo "gate result: $([ "$FAIL" -eq 0 ] && echo green || echo red)"
+          exit $FAIL
 
       - name: Put the release keystore where Gradle looks for it
         env:
