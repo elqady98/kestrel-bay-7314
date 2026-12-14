@@ -145,6 +145,14 @@ jobs:
             START=$(date +%s)
             timeout 1500 vendor/bin/phpunit -c phpunit.xml --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
             RC=$?
+            if ! grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out"; then
+              # The process was killed rather than the tests failing (seen as "Premature end of
+              # PHP process"). Killing is random, so one retry separates a kill from a real failure.
+              echo "shard $i: no summary (exit=$RC) - retrying once"
+              rm -f "/tmp/junit-$i.xml"
+              timeout 1500 vendor/bin/phpunit -c phpunit.xml --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+              RC=$?
+            fi
             SECS=$(( $(date +%s) - START ))
             if grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out"; then SUM=summary; else SUM=no-summary; fi
             echo "shard $i: exit=$RC ${SECS}s $SUM"
@@ -203,6 +211,12 @@ jobs:
           crashed = expected - shards_done
           ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
           open("state/status", "w").write(("pass" if ok else "fail") + "\n")
+          if ok:
+              verdict = "PASS"
+          elif fails > 0 or errs > 0:
+              verdict = "FAIL"
+          else:
+              verdict = "NO RESULT"
           print("=== SUITE RESULT ===")
           print("commit:", sha)
           print("shards_with_result:", shards_done, "of", expected)
@@ -212,7 +226,9 @@ jobs:
           print("errors:", errs)
           print("skipped:", skips)
           print("time_s:", round(seconds, 1))
-          print("verdict:", "PASS" if ok else "FAIL")
+          print("verdict:", verdict)
+          if crashed:
+              print("not measured: %d shard(s) produced no junit even after a retry - that is NO RESULT, not a test failure" % crashed)
           if names and show:
               print("failing (names only):")
               for n in sorted(set(names))[:60]:
@@ -228,3 +244,153 @@ jobs:
         with:
           path: state
           key: suite-state-${{ github.run_id }}
+
+  flutter-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      PRIVATE_REPO: elqady98/delivery-marketplace-laravel-ci
+      REF: ${{ inputs.ref || 'merge/mobile-32-38-1213' }}
+      SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
+    steps:
+      - name: Load the read-only deploy key
+        env:
+          KEY_B64: ${{ secrets.OTLBX_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEY_B64" ] || { echo "secret OTLBX_DEPLOY_KEY is empty"; exit 1; }
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s' "$KEY_B64" | base64 -d > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Read the private repo HEAD (no clone)
+        run: |
+          set -euo pipefail
+          SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
+          [ -n "$SHA" ] || { echo "could not read ${REF} from the private repo"; exit 1; }
+          echo "HEAD_SHA=$SHA" >> "$GITHUB_ENV"
+          echo "private ${REF}: $SHA"
+
+      - name: Restore the last checked state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: flutter-state-${{ github.run_id }}
+          restore-keys: flutter-state-
+
+      - name: Decide whether this commit needs a run
+        id: decide
+        run: |
+          set -euo pipefail
+          LAST_SHA=$(cat state/sha 2>/dev/null || echo none)
+          LAST_STATUS=$(cat state/status 2>/dev/null || echo none)
+          LAST_REF=$(cat state/ref 2>/dev/null || echo none)
+          if [ "$LAST_SHA" = "$HEAD_SHA" ] && [ "$LAST_REF" = "$REF" ] && [ "$LAST_STATUS" = "pass" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "unchanged: $REF at $HEAD_SHA already passed - stopping before any install"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "running the flutter suite: head=$HEAD_SHA last=$LAST_SHA last_status=$LAST_STATUS"
+          fi
+
+      - name: Clone the private repo (read-only)
+        if: steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$REF" "git@github.com:${PRIVATE_REPO}.git" src
+          cd src
+          echo "COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "commit: $(git rev-parse HEAD)"
+
+      - name: Setup Flutter
+        if: steps.decide.outputs.skip != 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Analyse and test every app (output stays on the runner)
+        if: steps.decide.outputs.skip != 'true'
+        working-directory: src/mobile
+        run: |
+          set +e
+          echo "flutter: $(flutter --version 2>/dev/null | head -1)"
+          for app in customer driver admin ../../packages/otlbx_shared; do
+            echo "== $app =="
+            NAME=$(basename "$app")
+            ( cd "$app" && flutter pub get > "/tmp/pubget-$NAME.out" 2>&1 )
+            PG=$?
+            echo "pub get exit=$PG"
+            if [ $PG -ne 0 ]; then continue; fi
+            ( cd "$app" && flutter analyze > "/tmp/analyze-$NAME.out" 2>&1 )
+            echo "analyze exit=$?"
+            ( cd "$app" && timeout 1800 flutter test --reporter json > "/tmp/flutter-$NAME.json" 2>&1 )
+            echo "test exit=$?"
+          done
+          echo "output lines kept on the runner: $(cat /tmp/*.json /tmp/*.out 2>/dev/null | wc -l)"
+          exit 0
+
+      - name: Report the numbers
+        if: always() && steps.decide.outputs.skip != 'true'
+        run: |
+          python3 - <<'PY'
+          import json, os
+          sha = os.environ.get("COMMIT_SHA", "?")
+          show = os.environ.get("SHOW_NAMES", "false") == "true"
+          os.makedirs("state", exist_ok=True)
+          open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
+          open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
+          total = passed = failed = 0
+          names = []
+          apps = []
+          for app in ("customer", "driver", "admin", "otlbx_shared"):
+              path = "/tmp/flutter-%s.json" % app
+              if not os.path.exists(path):
+                  apps.append((app, "no run", 0, 0))
+                  continue
+              tests = ok = bad = 0
+              for line in open(path, errors="replace"):
+                  line = line.strip()
+                  if not line.startswith("{"):
+                      continue
+                  try:
+                      ev = json.loads(line)
+                  except Exception:
+                      continue
+                  if ev.get("type") == "testDone" and not ev.get("hidden"):
+                      tests += 1
+                      if ev.get("result") == "success":
+                          ok += 1
+                      else:
+                          bad += 1
+                          names.append("%s::%s" % (app, ev.get("testID")))
+              total += tests
+              passed += ok
+              failed += bad
+              apps.append((app, "ran", tests, bad))
+          verdict_ok = failed == 0 and total > 0
+          open("state/status", "w").write(("pass" if verdict_ok else "fail") + "\n")
+          print("=== FLUTTER RESULT ===")
+          print("commit:", sha)
+          print("apps:", len(apps))
+          for app, state, tests, bad in apps:
+              print("app %s: %s tests=%d failed=%d" % (app, state, tests, bad))
+          print("tests:", total)
+          print("passed:", passed)
+          print("failed:", failed)
+          print("verdict:", "PASS" if verdict_ok else "FAIL")
+          if names and show:
+              print("failing (app::testID only):")
+              for n in sorted(set(names))[:60]:
+                  print(" -", n)
+          raise SystemExit(0 if verdict_ok else 1)
+          PY
+
+      - name: Remember this commit's verdict
+        if: always() && steps.decide.outputs.skip != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: flutter-state-${{ github.run_id }}
