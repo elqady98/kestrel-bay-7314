@@ -28,6 +28,11 @@ on:
         type: boolean
         required: false
         default: false
+      show_failure_messages:
+        description: print the first lines of each failure message, with long numbers masked
+        type: boolean
+        required: false
+        default: false
   push:
     branches: [ main ]
   schedule:
@@ -66,6 +71,7 @@ jobs:
       PRIVATE_REPO: elqady4/otlbx-erp
       REF: ${{ inputs.ref || 'main' }}
       SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
+      SHOW_MESSAGES: ${{ inputs.show_failure_messages && 'true' || 'false' }}
       DB_CONNECTION: mysql
       DB_HOST: 127.0.0.1
       DB_PORT: 3306
@@ -207,7 +213,7 @@ jobs:
         if: always() && steps.decide.outputs.skip != 'true'
         run: |
           python3 - <<'PY'
-          import glob, os, xml.etree.ElementTree as ET
+          import glob, os, re, xml.etree.ElementTree as ET
           sha = os.environ.get("COMMIT_SHA", "?")
           show = os.environ.get("SHOW_NAMES", "false") == "true"
           os.makedirs("state", exist_ok=True)
@@ -219,6 +225,7 @@ jobs:
           assertions = 0
           seconds = 0.0
           names = []
+          messages = []
           shards_done = 0
           for f in files:
               try:
@@ -249,7 +256,15 @@ jobs:
                       skips += 1
                   if bad:
                       nm = (case.get("name") or "").split(" with data set")[0]
-                      names.append("%s::%s" % (case.get("classname") or "", nm))
+                      label = "%s::%s" % (case.get("classname") or "", nm)
+                      names.append(label)
+                      node = case.find("failure")
+                      if node is None:
+                          node = case.find("error")
+                      raw = (node.text or "").strip() if node is not None else ""
+                      first = " / ".join([x.strip() for x in raw.splitlines()[:3] if x.strip()])
+                      first = re.sub(r"\d{3,}", "#", first)[:200]
+                      messages.append("%s -> %s" % (label, first))
           expected = 8
           crashed = expected - shards_done
           ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
@@ -272,6 +287,10 @@ jobs:
           print("verdict:", verdict)
           if crashed:
               print("not measured: %d shard(s) produced no junit even after a retry - that is NO RESULT, not a test failure" % crashed)
+          if messages and os.environ.get("SHOW_MESSAGES", "false") == "true":
+              print("failure messages (numbers with 3+ digits masked, 200 chars max):")
+              for m in sorted(set(messages))[:60]:
+                  print(" -", m)
           if names and show:
               print("failing (names only):")
               for n in sorted(set(names))[:60]:
