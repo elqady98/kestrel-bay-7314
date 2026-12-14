@@ -84,6 +84,10 @@ jobs:
             SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
             [ -n "$SHA" ] || SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
           fi
+          if [ -z "$SHA" ] && printf '%s' "$REF" | grep -qE '^[0-9a-f]{7,39}$'; then
+            echo "\"$REF\" looks like a short sha; pass a full 40-character sha or a branch name"
+            exit 1
+          fi
           [ -n "$SHA" ] || { echo "could not read $REF from the private repo"; exit 1; }
           echo "HEAD_SHA=$SHA" >> "$GITHUB_ENV"
           echo "private $REF: $SHA"
@@ -204,102 +208,114 @@ jobs:
         if: always() && steps.decide.outputs.skip != 'true'
         run: |
           python3 - <<'PY'
-          import glob, os, re, xml.etree.ElementTree as ET
-          sha = os.environ.get("COMMIT_SHA", "?")
-          show = os.environ.get("SHOW_NAMES", "false") == "true"
-          os.makedirs("state", exist_ok=True)
-          open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
-          open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
-          open("state/verdict_version", "w").write("2\n")
-          files = sorted(glob.glob("/tmp/junit-*.xml"))
-          tests = fails = errs = skips = 0
-          assertions = 0
-          seconds = 0.0
-          names = []
-          messages = []
-          lastlines = []
-          shards_done = 0
-          for f in files:
-              try:
-                  root = ET.parse(f).getroot()
-              except Exception:
-                  continue
-              shards_done += 1
-              for suite in root.iter("testsuite"):
-                  if suite.findall("testcase"):
-                      try:
-                          assertions += int(suite.get("assertions") or 0)
-                      except ValueError:
-                          pass
-                      try:
-                          seconds += float(suite.get("time") or 0)
-                      except ValueError:
-                          pass
-              for case in root.iter("testcase"):
-                  tests += 1
-                  bad = False
-                  if case.find("failure") is not None:
-                      fails += 1
-                      bad = True
-                  elif case.find("error") is not None:
-                      errs += 1
-                      bad = True
-                  if case.find("skipped") is not None:
-                      skips += 1
-                  if bad:
-                      nm = (case.get("name") or "").split(" with data set")[0]
-                      label = "%s::%s" % (case.get("classname") or "", nm)
-                      names.append(label)
-                      node = case.find("failure")
-                      if node is None:
-                          node = case.find("error")
-                      raw = (node.text or "").strip() if node is not None else ""
-                      first = " / ".join([x.strip() for x in raw.splitlines()[:3] if x.strip()])
-                      first = re.sub(r"\d{3,}", "#", first)[:200]
-                      messages.append("%s -> %s" % (label, first))
-                      tail = ""
-                      for ln in reversed(raw.splitlines()):
-                          if ln.strip():
-                              tail = ln.strip()
-                              break
-                      tail = re.sub(r"\d{3,}", "#", tail)[:200]
-                      lastlines.append("%s -> %s" % (label, tail))
-          expected = 8
-          crashed = expected - shards_done
-          ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
-          open("state/status", "w").write(("pass" if ok else "fail") + "\n")
-          if ok:
-              verdict = "PASS"
-          elif fails > 0 or errs > 0:
-              verdict = "FAIL"
-          else:
-              verdict = "NO RESULT"
-          print("=== SUITE RESULT ===")
-          print("commit:", sha)
-          print("shards_with_result:", shards_done, "of", expected)
-          print("tests:", tests)
-          print("assertions:", assertions)
-          print("failures:", fails)
-          print("errors:", errs)
-          print("skipped:", skips)
-          print("time_s:", round(seconds, 1))
-          print("verdict:", verdict)
-          if crashed:
-              print("not measured: %d shard(s) produced no junit even after a retry - that is NO RESULT, not a test failure" % crashed)
-          if messages and os.environ.get("SHOW_MESSAGES", "false") == "true":
-              print("failure messages (numbers with 3+ digits masked, 200 chars max):")
-              for m in sorted(set(messages))[:60]:
-                  print(" -", m)
-              print("assertion summary lines (the last line of each message):")
-              for m in sorted(set(lastlines))[:60]:
-                  print(" =", m)
-          if names and show:
-              print("failing (names only):")
-              for n in sorted(set(names))[:60]:
-                  print(" -", n)
-          elif names:
-              print("failing names withheld (public log); dispatch with show_failing_names to print class::method")
-          raise SystemExit(0 if ok else 1)
+          import sys, traceback
+          try:
+              import glob, os, re, xml.etree.ElementTree as ET
+              sha = os.environ.get("COMMIT_SHA", "?")
+              show = os.environ.get("SHOW_NAMES", "false") == "true"
+              os.makedirs("state", exist_ok=True)
+              open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
+              open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
+              open("state/verdict_version", "w").write("2\n")
+              files = sorted(glob.glob("/tmp/junit-*.xml"))
+              tests = fails = errs = skips = 0
+              assertions = 0
+              seconds = 0.0
+              names = []
+              messages = []
+              lastlines = []
+              shards_done = 0
+              for f in files:
+                  try:
+                      root = ET.parse(f).getroot()
+                  except Exception:
+                      continue
+                  shards_done += 1
+                  for suite in root.iter("testsuite"):
+                      if suite.findall("testcase"):
+                          try:
+                              assertions += int(suite.get("assertions") or 0)
+                          except ValueError:
+                              pass
+                          try:
+                              seconds += float(suite.get("time") or 0)
+                          except ValueError:
+                              pass
+                  for case in root.iter("testcase"):
+                      tests += 1
+                      bad = False
+                      if case.find("failure") is not None:
+                          fails += 1
+                          bad = True
+                      elif case.find("error") is not None:
+                          errs += 1
+                          bad = True
+                      if case.find("skipped") is not None:
+                          skips += 1
+                      if bad:
+                          nm = (case.get("name") or "").split(" with data set")[0]
+                          label = "%s::%s" % (case.get("classname") or "", nm)
+                          names.append(label)
+                          node = case.find("failure")
+                          if node is None:
+                              node = case.find("error")
+                          raw = (node.text or "").strip() if node is not None else ""
+                          first = " / ".join([x.strip() for x in raw.splitlines()[:3] if x.strip()])
+                          first = re.sub(r"\d{3,}", "#", first)[:200]
+                          messages.append("%s -> %s" % (label, first))
+                          tail = ""
+                          for ln in reversed(raw.splitlines()):
+                              if ln.strip():
+                                  tail = ln.strip()
+                                  break
+                          tail = re.sub(r"\d{3,}", "#", tail)[:200]
+                          lastlines.append("%s -> %s" % (label, tail))
+              expected = 8
+              crashed = expected - shards_done
+              ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
+              open("state/status", "w").write(("pass" if ok else "fail") + "\n")
+              if ok:
+                  verdict = "PASS"
+              elif fails > 0 or errs > 0:
+                  verdict = "FAIL"
+              else:
+                  verdict = "NO RESULT"
+              print("=== SUITE RESULT ===")
+              print("commit:", sha)
+              print("shards_with_result:", shards_done, "of", expected)
+              print("tests:", tests)
+              print("assertions:", assertions)
+              print("failures:", fails)
+              print("errors:", errs)
+              print("skipped:", skips)
+              print("time_s:", round(seconds, 1))
+              print("verdict:", verdict)
+              if crashed:
+                  print("not measured: %d shard(s) produced no junit even after a retry - that is NO RESULT, not a test failure" % crashed)
+              if messages and os.environ.get("SHOW_MESSAGES", "false") == "true":
+                  print("failure messages (numbers with 3+ digits masked, 200 chars max):")
+                  for m in sorted(set(messages))[:60]:
+                      print(" -", m)
+                  print("assertion summary lines (the last line of each message):")
+                  for m in sorted(set(lastlines))[:60]:
+                      print(" =", m)
+              if names and show:
+                  print("failing (names only):")
+                  for n in sorted(set(names))[:60]:
+                      print(" -", n)
+              elif names:
+                  print("failing names withheld (public log); dispatch with show_failing_names to print class::method")
+              raise SystemExit(0 if ok else 1)
+              print("REPORT_OK")
+          except SystemExit:
+              raise
+          except BaseException:
+              traceback.print_exc()
+              print("=== SUITE RESULT ===")
+              print("verdict: NO RESULT")
+              print("the report script crashed before finishing - NO RESULT, not a test failure")
+              print("REPORT_CRASH")
+              sys.exit(1)
           PY
 
       - name: Remember this commit's verdict
@@ -356,6 +372,10 @@ jobs:
           else
             SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
             [ -n "$SHA" ] || SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+          fi
+          if [ -z "$SHA" ] && printf '%s' "$REF" | grep -qE '^[0-9a-f]{7,39}$'; then
+            echo "\"$REF\" looks like a short sha; pass a full 40-character sha or a branch name"
+            exit 1
           fi
           [ -n "$SHA" ] || { echo "could not read $REF from the private repo"; exit 1; }
           echo "HEAD_SHA=$SHA" >> "$GITHUB_ENV"
@@ -478,102 +498,114 @@ jobs:
         if: always() && steps.decide.outputs.skip != 'true'
         run: |
           python3 - <<'PY'
-          import glob, os, re, xml.etree.ElementTree as ET
-          sha = os.environ.get("COMMIT_SHA", "?")
-          show = os.environ.get("SHOW_NAMES", "false") == "true"
-          os.makedirs("state", exist_ok=True)
-          open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
-          open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
-          open("state/verdict_version", "w").write("2\n")
-          files = sorted(glob.glob("/tmp/junit-*.xml"))
-          tests = fails = errs = skips = 0
-          assertions = 0
-          seconds = 0.0
-          names = []
-          messages = []
-          lastlines = []
-          shards_done = 0
-          for f in files:
-              try:
-                  root = ET.parse(f).getroot()
-              except Exception:
-                  continue
-              shards_done += 1
-              for suite in root.iter("testsuite"):
-                  if suite.findall("testcase"):
-                      try:
-                          assertions += int(suite.get("assertions") or 0)
-                      except ValueError:
-                          pass
-                      try:
-                          seconds += float(suite.get("time") or 0)
-                      except ValueError:
-                          pass
-              for case in root.iter("testcase"):
-                  tests += 1
-                  bad = False
-                  if case.find("failure") is not None:
-                      fails += 1
-                      bad = True
-                  elif case.find("error") is not None:
-                      errs += 1
-                      bad = True
-                  if case.find("skipped") is not None:
-                      skips += 1
-                  if bad:
-                      nm = (case.get("name") or "").split(" with data set")[0]
-                      label = "%s::%s" % (case.get("classname") or "", nm)
-                      names.append(label)
-                      node = case.find("failure")
-                      if node is None:
-                          node = case.find("error")
-                      raw = (node.text or "").strip() if node is not None else ""
-                      first = " / ".join([x.strip() for x in raw.splitlines()[:3] if x.strip()])
-                      first = re.sub(r"\d{3,}", "#", first)[:200]
-                      messages.append("%s -> %s" % (label, first))
-                      tail = ""
-                      for ln in reversed(raw.splitlines()):
-                          if ln.strip():
-                              tail = ln.strip()
-                              break
-                      tail = re.sub(r"\d{3,}", "#", tail)[:200]
-                      lastlines.append("%s -> %s" % (label, tail))
-          expected = 8
-          crashed = expected - shards_done
-          ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
-          open("state/status", "w").write(("pass" if ok else "fail") + "\n")
-          if ok:
-              verdict = "PASS"
-          elif fails > 0 or errs > 0:
-              verdict = "FAIL"
-          else:
-              verdict = "NO RESULT"
-          print("=== SUITE RESULT ===")
-          print("commit:", sha)
-          print("shards_with_result:", shards_done, "of", expected)
-          print("tests:", tests)
-          print("assertions:", assertions)
-          print("failures:", fails)
-          print("errors:", errs)
-          print("skipped:", skips)
-          print("time_s:", round(seconds, 1))
-          print("verdict:", verdict)
-          if crashed:
-              print("not measured: %d shard(s) produced no junit even after a retry - that is NO RESULT, not a test failure" % crashed)
-          if messages and os.environ.get("SHOW_MESSAGES", "false") == "true":
-              print("failure messages (numbers with 3+ digits masked, 200 chars max):")
-              for m in sorted(set(messages))[:60]:
-                  print(" -", m)
-              print("assertion summary lines (the last line of each message):")
-              for m in sorted(set(lastlines))[:60]:
-                  print(" =", m)
-          if names and show:
-              print("failing (names only):")
-              for n in sorted(set(names))[:60]:
-                  print(" -", n)
-          elif names:
-              print("failing names withheld (public log); dispatch with show_failing_names to print class::method")
-          raise SystemExit(0 if ok else 1)
+          import sys, traceback
+          try:
+              import glob, os, re, xml.etree.ElementTree as ET
+              sha = os.environ.get("COMMIT_SHA", "?")
+              show = os.environ.get("SHOW_NAMES", "false") == "true"
+              os.makedirs("state", exist_ok=True)
+              open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
+              open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
+              open("state/verdict_version", "w").write("2\n")
+              files = sorted(glob.glob("/tmp/junit-*.xml"))
+              tests = fails = errs = skips = 0
+              assertions = 0
+              seconds = 0.0
+              names = []
+              messages = []
+              lastlines = []
+              shards_done = 0
+              for f in files:
+                  try:
+                      root = ET.parse(f).getroot()
+                  except Exception:
+                      continue
+                  shards_done += 1
+                  for suite in root.iter("testsuite"):
+                      if suite.findall("testcase"):
+                          try:
+                              assertions += int(suite.get("assertions") or 0)
+                          except ValueError:
+                              pass
+                          try:
+                              seconds += float(suite.get("time") or 0)
+                          except ValueError:
+                              pass
+                  for case in root.iter("testcase"):
+                      tests += 1
+                      bad = False
+                      if case.find("failure") is not None:
+                          fails += 1
+                          bad = True
+                      elif case.find("error") is not None:
+                          errs += 1
+                          bad = True
+                      if case.find("skipped") is not None:
+                          skips += 1
+                      if bad:
+                          nm = (case.get("name") or "").split(" with data set")[0]
+                          label = "%s::%s" % (case.get("classname") or "", nm)
+                          names.append(label)
+                          node = case.find("failure")
+                          if node is None:
+                              node = case.find("error")
+                          raw = (node.text or "").strip() if node is not None else ""
+                          first = " / ".join([x.strip() for x in raw.splitlines()[:3] if x.strip()])
+                          first = re.sub(r"\d{3,}", "#", first)[:200]
+                          messages.append("%s -> %s" % (label, first))
+                          tail = ""
+                          for ln in reversed(raw.splitlines()):
+                              if ln.strip():
+                                  tail = ln.strip()
+                                  break
+                          tail = re.sub(r"\d{3,}", "#", tail)[:200]
+                          lastlines.append("%s -> %s" % (label, tail))
+              expected = 8
+              crashed = expected - shards_done
+              ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
+              open("state/status", "w").write(("pass" if ok else "fail") + "\n")
+              if ok:
+                  verdict = "PASS"
+              elif fails > 0 or errs > 0:
+                  verdict = "FAIL"
+              else:
+                  verdict = "NO RESULT"
+              print("=== SUITE RESULT ===")
+              print("commit:", sha)
+              print("shards_with_result:", shards_done, "of", expected)
+              print("tests:", tests)
+              print("assertions:", assertions)
+              print("failures:", fails)
+              print("errors:", errs)
+              print("skipped:", skips)
+              print("time_s:", round(seconds, 1))
+              print("verdict:", verdict)
+              if crashed:
+                  print("not measured: %d shard(s) produced no junit even after a retry - that is NO RESULT, not a test failure" % crashed)
+              if messages and os.environ.get("SHOW_MESSAGES", "false") == "true":
+                  print("failure messages (numbers with 3+ digits masked, 200 chars max):")
+                  for m in sorted(set(messages))[:60]:
+                      print(" -", m)
+                  print("assertion summary lines (the last line of each message):")
+                  for m in sorted(set(lastlines))[:60]:
+                      print(" =", m)
+              if names and show:
+                  print("failing (names only):")
+                  for n in sorted(set(names))[:60]:
+                      print(" -", n)
+              elif names:
+                  print("failing names withheld (public log); dispatch with show_failing_names to print class::method")
+              raise SystemExit(0 if ok else 1)
+              print("REPORT_OK")
+          except SystemExit:
+              raise
+          except BaseException:
+              traceback.print_exc()
+              print("=== SUITE RESULT ===")
+              print("verdict: NO RESULT")
+              print("the report script crashed before finishing - NO RESULT, not a test failure")
+              print("REPORT_CRASH")
+              sys.exit(1)
           PY
 
       - name: Remember this commit's verdict
@@ -615,6 +647,10 @@ jobs:
           else
             SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
             [ -n "$SHA" ] || SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+          fi
+          if [ -z "$SHA" ] && printf '%s' "$REF" | grep -qE '^[0-9a-f]{7,39}$'; then
+            echo "\"$REF\" looks like a short sha; pass a full 40-character sha or a branch name"
+            exit 1
           fi
           [ -n "$SHA" ] || { echo "could not read $REF from the private repo"; exit 1; }
           echo "HEAD_SHA=$SHA" >> "$GITHUB_ENV"
@@ -717,73 +753,86 @@ jobs:
         if: always() && steps.decide.outputs.skip != 'true'
         run: |
           python3 - <<'PY'
-          import json, os
-          sha = os.environ.get("COMMIT_SHA", "?")
-          show = os.environ.get("SHOW_NAMES", "false") == "true"
-          os.makedirs("state", exist_ok=True)
-          open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
-          open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
-          open("state/verdict_version", "w").write("2\n")
-          total = passed = failed = 0
-          names = []
-          apps = []
-          for app in ("customer", "driver", "admin", "otlbx_shared"):
-              path = "/tmp/flutter-%s.json" % app
-              if not os.path.exists(path):
-                  apps.append((app, "no run", 0, 0))
-                  continue
-              tests = ok = bad = 0
-              for line in open(path, errors="replace"):
-                  line = line.strip()
-                  if not line.startswith("{"):
+          import sys, traceback
+          try:
+              import json, os
+              sha = os.environ.get("COMMIT_SHA", "?")
+              show = os.environ.get("SHOW_NAMES", "false") == "true"
+              os.makedirs("state", exist_ok=True)
+              open("state/sha", "w").write(os.environ.get("HEAD_SHA", "?") + "\n")
+              open("state/ref", "w").write(os.environ.get("REF", "?") + "\n")
+              open("state/verdict_version", "w").write("2\n")
+              total = passed = failed = 0
+              names = []
+              messages = []
+              apps = []
+              for app in ("customer", "driver", "admin", "otlbx_shared"):
+                  path = "/tmp/flutter-%s.json" % app
+                  if not os.path.exists(path):
+                      apps.append((app, "no run", 0, 0))
                       continue
-                  try:
-                      ev = json.loads(line)
-                  except Exception:
-                      continue
-                  if ev.get("type") == "testDone" and not ev.get("hidden"):
-                      tests += 1
-                      if ev.get("result") == "success":
-                          ok += 1
-                      else:
-                          bad += 1
-                          names.append("%s::%s" % (app, ev.get("testID")))
-              total += tests
-              passed += ok
-              failed += bad
-              apps.append((app, "ran", tests, bad))
-          expected_apps = 4
-          ran = sum(1 for a in apps if a[1] == "ran")
-          if failed > 0:
-              verdict = "FAIL"
-          elif ran < expected_apps or total == 0:
-              # A cancelled or half-finished run must never read as green: three projects with
-              # no result is NO RESULT, not a pass.
-              verdict = "NO RESULT"
-          else:
-              verdict = "PASS"
-          verdict_ok = verdict == "PASS"
-          open("state/status", "w").write(("pass" if verdict_ok else "fail") + "\n")
-          print("=== FLUTTER RESULT ===")
-          print("commit:", sha)
-          print("apps:", len(apps))
-          for app, state, tests, bad in apps:
-              print("app %s: %s tests=%d failed=%d" % (app, state, tests, bad))
-          print("tests:", total)
-          print("passed:", passed)
-          print("failed:", failed)
-          print("verdict:", verdict)
-          if ran < expected_apps:
-              print("not measured: %d of %d projects produced no test result - that is NO RESULT, not a pass" % (expected_apps - ran, expected_apps))
-          if messages and os.environ.get("SHOW_MESSAGES", "false") == "true":
-              print("failure messages (numbers with 3+ digits masked, 200 chars max):")
-              for m in sorted(set(messages))[:60]:
-                  print(" -", m)
-          if names and show:
-              print("failing (app::testID only):")
-              for n in sorted(set(names))[:60]:
-                  print(" -", n)
-          raise SystemExit(0 if verdict_ok else 1)
+                  tests = ok = bad = 0
+                  for line in open(path, errors="replace"):
+                      line = line.strip()
+                      if not line.startswith("{"):
+                          continue
+                      try:
+                          ev = json.loads(line)
+                      except Exception:
+                          continue
+                      if ev.get("type") == "testDone" and not ev.get("hidden"):
+                          tests += 1
+                          if ev.get("result") == "success":
+                              ok += 1
+                          else:
+                              bad += 1
+                              names.append("%s::%s" % (app, ev.get("testID")))
+                  total += tests
+                  passed += ok
+                  failed += bad
+                  apps.append((app, "ran", tests, bad))
+              expected_apps = 4
+              ran = sum(1 for a in apps if a[1] == "ran")
+              if failed > 0:
+                  verdict = "FAIL"
+              elif ran < expected_apps or total == 0:
+                  # A cancelled or half-finished run must never read as green: three projects with
+                  # no result is NO RESULT, not a pass.
+                  verdict = "NO RESULT"
+              else:
+                  verdict = "PASS"
+              verdict_ok = verdict == "PASS"
+              open("state/status", "w").write(("pass" if verdict_ok else "fail") + "\n")
+              print("=== FLUTTER RESULT ===")
+              print("commit:", sha)
+              print("apps:", len(apps))
+              for app, state, tests, bad in apps:
+                  print("app %s: %s tests=%d failed=%d" % (app, state, tests, bad))
+              print("tests:", total)
+              print("passed:", passed)
+              print("failed:", failed)
+              print("verdict:", verdict)
+              if ran < expected_apps:
+                  print("not measured: %d of %d projects produced no test result - that is NO RESULT, not a pass" % (expected_apps - ran, expected_apps))
+              if messages and os.environ.get("SHOW_MESSAGES", "false") == "true":
+                  print("failure messages (numbers with 3+ digits masked, 200 chars max):")
+                  for m in sorted(set(messages))[:60]:
+                      print(" -", m)
+              if names and show:
+                  print("failing (app::testID only):")
+                  for n in sorted(set(names))[:60]:
+                      print(" -", n)
+              raise SystemExit(0 if verdict_ok else 1)
+              print("REPORT_OK")
+          except SystemExit:
+              raise
+          except BaseException:
+              traceback.print_exc()
+              print("=== SUITE RESULT ===")
+              print("verdict: NO RESULT")
+              print("the report script crashed before finishing - NO RESULT, not a test failure")
+              print("REPORT_CRASH")
+              sys.exit(1)
           PY
 
       - name: Remember this commit's verdict
