@@ -215,6 +215,7 @@ jobs:
           seconds = 0.0
           names = []
           messages = []
+          lastlines = []
           shards_done = 0
           for f in files:
               try:
@@ -254,6 +255,13 @@ jobs:
                       first = " / ".join([x.strip() for x in raw.splitlines()[:3] if x.strip()])
                       first = re.sub(r"\d{3,}", "#", first)[:200]
                       messages.append("%s -> %s" % (label, first))
+                  tail = ""
+                  for ln in reversed(raw.splitlines()):
+                      if ln.strip():
+                          tail = ln.strip()
+                          break
+                  tail = re.sub(r"\d{3,}", "#", tail)[:200]
+                  lastlines.append("%s -> %s" % (label, tail))
           expected = 8
           crashed = expected - shards_done
           ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
@@ -280,6 +288,9 @@ jobs:
               print("failure messages (numbers with 3+ digits masked, 200 chars max):")
               for m in sorted(set(messages))[:60]:
                   print(" -", m)
+              print("assertion summary lines (the last line of each message):")
+              for m in sorted(set(lastlines))[:60]:
+                  print(" =", m)
           if names and show:
               print("failing (names only):")
               for n in sorted(set(names))[:60]:
