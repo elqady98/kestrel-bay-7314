@@ -1,0 +1,210 @@
+name: otlbx suite
+
+# This repository holds no project code. The workflow clones the private repo at run time
+# with a read-only deploy key and runs the full PHP suite there. It cannot push anywhere:
+# permissions are contents:read and the key has no write access.
+#
+# Every 5 minutes it asks the private repo for its HEAD sha without cloning. Same sha as the
+# last run and that run passed -> it stops in seconds before installing anything. A new sha,
+# or a last run that failed, -> the full suite runs. A red run stays red: the same failing sha
+# is re-run on the next fire until a new commit passes.
+#
+# Public log rule: aggregate numbers only. The full phpunit output stays on the runner, is
+# never printed and never uploaded. No artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: branch of the private repo
+        required: false
+        default: main
+      show_failing_names:
+        description: print failing test names (class::method, data sets stripped)
+        type: boolean
+        required: false
+        default: false
+  schedule:
+    - cron: '*/5 * * * *'
+
+concurrency:
+  group: otlbx-suite
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  php-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PRIVATE_REPO: elqady98/delivery-marketplace-laravel-ci
+      REF: ${{ inputs.ref || 'main' }}
+      SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
+    steps:
+      - name: Load the read-only deploy key
+        env:
+          KEY_B64: ${{ secrets.OTLBX_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEY_B64" ] || { echo "secret OTLBX_DEPLOY_KEY is empty"; exit 1; }
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s' "$KEY_B64" | base64 -d > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Read the private repo HEAD (no clone)
+        run: |
+          set -euo pipefail
+          SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+          [ -n "$SHA" ] || { echo "could not read $REF from the private repo"; exit 1; }
+          echo "HEAD_SHA=$SHA" >> "$GITHUB_ENV"
+          echo "private $REF: $SHA"
+
+      - name: Restore the last checked state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: suite-state-${{ github.run_id }}
+          restore-keys: suite-state-
+
+      - name: Decide whether this commit needs a run
+        id: decide
+        run: |
+          set -euo pipefail
+          LAST_SHA=$(cat state/sha 2>/dev/null || echo none)
+          LAST_STATUS=$(cat state/status 2>/dev/null || echo none)
+          LAST_REF=$(cat state/ref 2>/dev/null || echo none)
+          if [ "$LAST_SHA" = "$HEAD_SHA" ] && [ "$LAST_REF" = "$REF" ] && [ "$LAST_STATUS" = "pass" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "unchanged: $REF at $HEAD_SHA already passed - stopping before any install"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "running the suite: head=$HEAD_SHA last=$LAST_SHA last_status=$LAST_STATUS"
+          fi
+
+      - name: Clone the private repo (read-only)
+        if: steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$REF" "git@github.com:${PRIVATE_REPO}.git" src
+          cd src
+          echo "COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "commit: $(git rev-parse HEAD)"
+
+      - name: Setup PHP 8.4
+        if: steps.decide.outputs.skip != 'true'
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3, fileinfo, bcmath, openssl, curl, gd, dom, xml, zip, intl
+          coverage: none
+          tools: composer:v2
+
+      - name: Setup Node 20
+        if: steps.decide.outputs.skip != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install PHP dependencies
+        if: steps.decide.outputs.skip != 'true'
+        working-directory: src
+        run: |
+          cp -n .env.example .env
+          composer install --prefer-dist --no-interaction --no-progress
+          php artisan key:generate --ansi
+
+      - name: Install and build front-end assets
+        if: steps.decide.outputs.skip != 'true'
+        working-directory: src
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run the full PHP suite (output stays on the runner)
+        if: steps.decide.outputs.skip != 'true'
+        working-directory: src
+        run: |
+          set -uo pipefail
+          php artisan config:clear > /dev/null
+          vendor/bin/phpunit --colors=never --log-junit /tmp/junit.xml > /tmp/phpunit.out 2>&1
+          echo "PHPUNIT_RC=$?" >> "$GITHUB_ENV"
+
+      - name: Report the numbers
+        if: steps.decide.outputs.skip != 'true'
+        run: |
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          sha = os.environ.get("COMMIT_SHA", "?")
+          rc = os.environ.get("PHPUNIT_RC", "?")
+          show = os.environ.get("SHOW_NAMES", "false") == "true"
+          os.makedirs("state", exist_ok=True)
+          with open("state/sha", "w") as f:
+              f.write(os.environ.get("HEAD_SHA", "?") + "\n")
+          with open("state/ref", "w") as f:
+              f.write(os.environ.get("REF", "?") + "\n")
+          try:
+              root = ET.parse("/tmp/junit.xml").getroot()
+          except Exception:
+              open("state/status", "w").write("fail\n")
+              print("=== SUITE RESULT ===")
+              print("commit:", sha)
+              print("verdict: NO RESULT (no junit summary; the suite never finished)")
+              raise SystemExit(1)
+          tests = fails = errs = skips = 0
+          assertions = 0
+          seconds = 0.0
+          names = []
+          for suite in root.iter("testsuite"):
+              if suite.findall("testcase"):
+                  try:
+                      assertions += int(suite.get("assertions") or 0)
+                  except ValueError:
+                      pass
+                  try:
+                      seconds += float(suite.get("time") or 0)
+                  except ValueError:
+                      pass
+          for case in root.iter("testcase"):
+              tests += 1
+              bad = False
+              if case.find("failure") is not None:
+                  fails += 1
+                  bad = True
+              elif case.find("error") is not None:
+                  errs += 1
+                  bad = True
+              if case.find("skipped") is not None:
+                  skips += 1
+              if bad:
+                  nm = (case.get("name") or "").split(" with data set")[0]
+                  names.append("%s::%s" % (case.get("classname") or "", nm))
+          ok = (rc == "0" and fails == 0 and errs == 0)
+          open("state/status", "w").write(("pass" if ok else "fail") + "\n")
+          print("=== SUITE RESULT ===")
+          print("commit:", sha)
+          print("tests:", tests)
+          print("assertions:", assertions)
+          print("failures:", fails)
+          print("errors:", errs)
+          print("skipped:", skips)
+          print("time_s:", round(seconds, 1))
+          print("verdict:", "PASS" if ok else "FAIL")
+          if names and show:
+              print("failing (names only):")
+              for n in sorted(set(names))[:50]:
+                  print(" -", n)
+          elif names:
+              print("failing names withheld (public log); dispatch with show_failing_names to print class::method")
+          raise SystemExit(0 if ok else 1)
+          PY
+
+      - name: Remember this commit's verdict
+        if: always() && steps.decide.outputs.skip != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: suite-state-${{ github.run_id }}
