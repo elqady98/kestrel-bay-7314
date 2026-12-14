@@ -351,7 +351,7 @@ jobs:
         run: |
           set +e
           echo "flutter: $(flutter --version 2>/dev/null | head -1)"
-          for app in customer driver admin ../../packages/otlbx_shared; do
+          for app in apps/customer apps/driver apps/admin ../../packages/otlbx_shared; do
             echo "== $app =="
             NAME=$(basename "$app")
             ( cd "$app" && flutter pub get > "/tmp/pubget-$NAME.out" 2>&1 )
