@@ -42,3 +42,16 @@ so the cron cancelled the dispatch. With `cancel-in-progress: false` the same co
 
 **Rule:** the group key includes the requested ref, so a scheduled run and a dispatched run never
 cancel each other.
+
+## 5. A job that hits its cap every time is not a gate
+
+The MariaDB job for the storefront repo has no verdict: its shard step ran 67 minutes against a
+50-minute worst case (a 25-minute cap per shard plus one retry), and an earlier run sat past 20
+minutes the same way. The SQLite suite finishes the same work in about six minutes.
+
+That is repeated cap-hitting, not slowness, and it means the job cannot be used to certify anything.
+It is recorded here rather than quietly deleted, so nobody reads a green php-suite and assumes the
+MariaDB side was measured too.
+
+**Rule:** the reference check on MariaDB is a local run against a clean clone. A CI job that never
+reaches a verdict is not evidence of either outcome, and it is not counted as one.

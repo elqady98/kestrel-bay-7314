@@ -139,9 +139,18 @@ jobs:
 
           # Keep migration filenames intact (they are the answer), mask everything that could be data.
           names = {}
+          letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+          def token(n):
+              out = ""
+              while True:
+                  out = letters[n % 26] + out
+                  n //= 26
+                  if n == 0:
+                      return out
 
           def protect(m):
-              key = "@@M%d@@" % len(names)
+              key = "@@M" + token(len(names)) + "@@"
               names[key] = m.group(0)
               return key
 
