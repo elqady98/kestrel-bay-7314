@@ -19,6 +19,10 @@ on:
         description: branch or commit sha in the private repo
         required: false
         default: main
+      flutter_ref:
+        description: branch or commit sha for the flutter job (apps + shared package)
+        required: false
+        default: merge/chat-into-admin
       show_failing_names:
         description: print failing test names (class::method, data sets stripped)
         type: boolean
@@ -261,7 +265,7 @@ jobs:
     timeout-minutes: 180
     env:
       PRIVATE_REPO: elqady98/delivery-marketplace-laravel-ci
-      REF: ${{ inputs.ref || 'merge/chat-into-admin' }}
+      REF: ${{ inputs.flutter_ref || 'merge/chat-into-admin' }}
       SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
     steps:
       - name: Load the read-only deploy key
