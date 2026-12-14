@@ -217,6 +217,19 @@ jobs:
             echo "=== building $app at $APP_SHA_ACTUAL"
             ( cd mobile/packages/otlbx_shared && flutter pub get > /dev/null ) || { echo "$app: pub get failed for the shared package"; exit 1; }
             ( cd "mobile/apps/$app" && flutter pub get > /dev/null ) || { echo "$app: pub get failed"; exit 1; }
+            # Run #3 died with java.lang.OutOfMemoryError: Java heap space in assembleRelease, and the
+            # run before it burned 58 minutes in the same task. Raise the Gradle daemon heap in the
+            # runner's own copy only: nothing is committed to the private repo and no project file is
+            # added to this repository. The last org.gradle.jvmargs line in a properties file wins.
+            GP="mobile/apps/$app/android/gradle.properties"
+            if [ -f "$GP" ]; then
+              if ! grep -q '^org.gradle.jvmargs=-Xmx4g' "$GP"; then
+                printf '\norg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g\n' >> "$GP"
+              fi
+              echo "$app gradle jvmargs: $(grep '^org.gradle.jvmargs' "$GP" | tail -1)"
+            else
+              echo "$app: no android/gradle.properties found"; exit 1
+            fi
             ( cd "mobile/apps/$app" && flutter build apk --release ) 2>&1 | tail -12
             APK="mobile/apps/$app/build/app/outputs/flutter-apk/app-release.apk"
             [ -f "$APK" ] || { echo "$app: no APK produced"; exit 1; }
