@@ -196,6 +196,13 @@ jobs:
             LIST=/tmp/shard-$i.list
             : > "$LIST"
             for ((j=i; j<TOTAL; j+=SHARDS)); do printf '%s\n' "${FILES[$j]}" >> "$LIST"; done
+            # A shard that shares one database with the other shards is not a measurement: rows seeded
+            # with fixed keys leak across shards and show up as "Duplicate entry" / foreign-key errors.
+            # SQLite hid this (each process got a fresh :memory:). Every shard gets its own database.
+            SHARD_DB="erp_test_$i"
+            php -r '$pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", getenv("DB_PASSWORD") ?: "root"); $pdo->exec("DROP DATABASE IF EXISTS " . $argv[1]); $pdo->exec("CREATE DATABASE " . $argv[1]);' "$SHARD_DB" \
+              || { echo "shard $i: could not create database $SHARD_DB"; exit 1; }
+            export DB_DATABASE="$SHARD_DB"
             START=$(date +%s)
             timeout 1500 vendor/bin/phpunit -c phpunit.mariadb.xml --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
             RC=$?
