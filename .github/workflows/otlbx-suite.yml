@@ -28,12 +28,14 @@ on:
         type: boolean
         required: false
         default: false
+  push:
+    branches: [ main ]
   schedule:
+    # The 5-minute poll is what actually notices a push in the PRIVATE repo: a workflow in this
+    # public repo cannot be triggered by pushes to another repository, and the private repo has
+    # no Actions minutes. The daily fire is the safety net.
     - cron: '*/5 * * * *'
-
-concurrency:
-  group: otlbx-suite
-  cancel-in-progress: false
+    - cron: '0 1 * * *'
 
 permissions:
   contents: read
@@ -41,6 +43,9 @@ permissions:
 jobs:
   php-suite:
     runs-on: ubuntu-latest
+    concurrency:
+      group: php-suite-${{ github.ref }}
+      cancel-in-progress: true
     timeout-minutes: 120
     env:
       PRIVATE_REPO: elqady98/delivery-marketplace-laravel-ci
@@ -262,6 +267,9 @@ jobs:
 
   flutter-suite:
     runs-on: ubuntu-latest
+    concurrency:
+      group: flutter-suite-${{ github.ref }}
+      cancel-in-progress: true
     timeout-minutes: 180
     env:
       PRIVATE_REPO: elqady98/delivery-marketplace-laravel-ci
