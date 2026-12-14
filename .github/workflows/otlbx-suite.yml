@@ -338,22 +338,37 @@ jobs:
           echo "COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "commit: $(git rev-parse HEAD)"
 
+      - name: Read the pinned Flutter version
+        id: fv
+        if: steps.decide.outputs.skip != 'true'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          V=$(tr -d '[:space:]' < flutter-version.txt 2>/dev/null || true)
+          echo "version=${V:-3.50.1}" >> "$GITHUB_OUTPUT"
+          echo "pinned flutter: ${V:-3.50.1}"
+
       - name: Setup Flutter
         if: steps.decide.outputs.skip != 'true'
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ steps.fv.outputs.version }}
           channel: stable
           cache: true
 
-      - name: Analyse and test every app (output stays on the runner)
+      - name: Analyse and test every project (output stays on the runner)
         if: steps.decide.outputs.skip != 'true'
         working-directory: src/mobile
         run: |
           set +e
           echo "flutter: $(flutter --version 2>/dev/null | head -1)"
-          for app in apps/customer apps/driver apps/admin ../../packages/otlbx_shared; do
-            echo "== $app =="
+          # The shared package first: the apps depend on it by path. There is no pubspec at the
+          # repo root or at mobile/, so pub get only works inside each project.
+          # tool/test.sh is the repo's own runner: it pins TZ=UTC, which is what the goldens were
+          # generated in. Calling flutter test directly makes goldens fail by the UTC offset.
+          for app in ../../packages/otlbx_shared apps/customer apps/driver apps/admin; do
             NAME=$(basename "$app")
+            echo "== $NAME =="
             ( cd "$app" && flutter pub get > "/tmp/pubget-$NAME.out" 2>&1 )
             PG=$?
             echo "pub get exit=$PG"
@@ -365,7 +380,7 @@ jobs:
             A=$?
             echo "analyze exit=$A"
             if [ $A -ne 0 ]; then grep -m5 -E '^(error|warning) ' "/tmp/analyze-$NAME.out" | cut -c1-220 || true; fi
-            ( cd "$app" && timeout 1800 flutter test --reporter json > "/tmp/flutter-$NAME.json" 2>&1 )
+            ( cd "$app" && FLUTTER="$(command -v flutter)" timeout 1800 bash ../../tool/test.sh --reporter json > "/tmp/flutter-$NAME.json" 2>&1 )
             echo "test exit=$?"
           done
           echo "output lines kept on the runner: $(cat /tmp/*.json /tmp/*.out 2>/dev/null | wc -l)"
