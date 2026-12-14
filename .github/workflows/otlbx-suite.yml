@@ -89,7 +89,9 @@ jobs:
           echo "private $REF: $SHA"
 
       - name: Ref slug for the state cache
-        run: echo "REF_SLUG=$(printf '%s' \"$REF\" | tr '/' '-')" >> "$GITHUB_ENV"
+        run: |
+          SLUG=$(printf '%s' "$REF" | tr '/' '-')
+          echo "REF_SLUG=$SLUG" >> "$GITHUB_ENV"
 
       - name: Restore the last checked state
         uses: actions/cache/restore@v4
@@ -255,13 +257,13 @@ jobs:
                       first = " / ".join([x.strip() for x in raw.splitlines()[:3] if x.strip()])
                       first = re.sub(r"\d{3,}", "#", first)[:200]
                       messages.append("%s -> %s" % (label, first))
-                  tail = ""
-                  for ln in reversed(raw.splitlines()):
-                      if ln.strip():
-                          tail = ln.strip()
-                          break
-                  tail = re.sub(r"\d{3,}", "#", tail)[:200]
-                  lastlines.append("%s -> %s" % (label, tail))
+                      tail = ""
+                      for ln in reversed(raw.splitlines()):
+                          if ln.strip():
+                              tail = ln.strip()
+                              break
+                      tail = re.sub(r"\d{3,}", "#", tail)[:200]
+                      lastlines.append("%s -> %s" % (label, tail))
           expected = 8
           crashed = expected - shards_done
           ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
@@ -360,7 +362,9 @@ jobs:
           echo "private $REF: $SHA"
 
       - name: Ref slug for the state cache
-        run: echo "REF_SLUG=$(printf '%s' \"$REF\" | tr '/' '-')" >> "$GITHUB_ENV"
+        run: |
+          SLUG=$(printf '%s' "$REF" | tr '/' '-')
+          echo "REF_SLUG=$SLUG" >> "$GITHUB_ENV"
 
       - name: Restore the last checked state
         uses: actions/cache/restore@v4
@@ -527,13 +531,13 @@ jobs:
                       first = " / ".join([x.strip() for x in raw.splitlines()[:3] if x.strip()])
                       first = re.sub(r"\d{3,}", "#", first)[:200]
                       messages.append("%s -> %s" % (label, first))
-                  tail = ""
-                  for ln in reversed(raw.splitlines()):
-                      if ln.strip():
-                          tail = ln.strip()
-                          break
-                  tail = re.sub(r"\d{3,}", "#", tail)[:200]
-                  lastlines.append("%s -> %s" % (label, tail))
+                      tail = ""
+                      for ln in reversed(raw.splitlines()):
+                          if ln.strip():
+                              tail = ln.strip()
+                              break
+                      tail = re.sub(r"\d{3,}", "#", tail)[:200]
+                      lastlines.append("%s -> %s" % (label, tail))
           expected = 8
           crashed = expected - shards_done
           ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
@@ -617,7 +621,9 @@ jobs:
           echo "private ${REF}: $SHA"
 
       - name: Ref slug for the state cache
-        run: echo "REF_SLUG=$(printf '%s' \"$REF\" | tr '/' '-')" >> "$GITHUB_ENV"
+        run: |
+          SLUG=$(printf '%s' "$REF" | tr '/' '-')
+          echo "REF_SLUG=$SLUG" >> "$GITHUB_ENV"
 
       - name: Restore the last checked state
         uses: actions/cache/restore@v4
