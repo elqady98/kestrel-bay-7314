@@ -429,7 +429,17 @@ jobs:
               passed += ok
               failed += bad
               apps.append((app, "ran", tests, bad))
-          verdict_ok = failed == 0 and total > 0
+          expected_apps = 4
+          ran = sum(1 for a in apps if a[1] == "ran")
+          if failed > 0:
+              verdict = "FAIL"
+          elif ran < expected_apps or total == 0:
+              # A cancelled or half-finished run must never read as green: three projects with
+              # no result is NO RESULT, not a pass.
+              verdict = "NO RESULT"
+          else:
+              verdict = "PASS"
+          verdict_ok = verdict == "PASS"
           open("state/status", "w").write(("pass" if verdict_ok else "fail") + "\n")
           print("=== FLUTTER RESULT ===")
           print("commit:", sha)
@@ -439,7 +449,9 @@ jobs:
           print("tests:", total)
           print("passed:", passed)
           print("failed:", failed)
-          print("verdict:", "PASS" if verdict_ok else "FAIL")
+          print("verdict:", verdict)
+          if ran < expected_apps:
+              print("not measured: %d of %d projects produced no test result - that is NO RESULT, not a pass" % (expected_apps - ran, expected_apps))
           if names and show:
               print("failing (app::testID only):")
               for n in sorted(set(names))[:60]:
