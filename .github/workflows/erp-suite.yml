@@ -43,6 +43,8 @@ jobs:
         env:
           MARIADB_ROOT_PASSWORD: root
           MARIADB_DATABASE: erp_test
+          MARIADB_USER: erp
+          MARIADB_PASSWORD: erp
         ports:
           - 3306:3306
         options: >-
