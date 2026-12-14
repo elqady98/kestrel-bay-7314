@@ -349,9 +349,14 @@ jobs:
             ( cd "$app" && flutter pub get > "/tmp/pubget-$NAME.out" 2>&1 )
             PG=$?
             echo "pub get exit=$PG"
-            if [ $PG -ne 0 ]; then continue; fi
+            if [ $PG -ne 0 ]; then
+              grep -m6 -E '^(Error|Because|Failed|Could not|Unable|The current Dart SDK|package |Resolving)' "/tmp/pubget-$NAME.out" | cut -c1-220 || true
+              continue
+            fi
             ( cd "$app" && flutter analyze > "/tmp/analyze-$NAME.out" 2>&1 )
-            echo "analyze exit=$?"
+            A=$?
+            echo "analyze exit=$A"
+            if [ $A -ne 0 ]; then grep -m5 -E '^(error|warning) ' "/tmp/analyze-$NAME.out" | cut -c1-220 || true; fi
             ( cd "$app" && timeout 1800 flutter test --reporter json > "/tmp/flutter-$NAME.json" 2>&1 )
             echo "test exit=$?"
           done
