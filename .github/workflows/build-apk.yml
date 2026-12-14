@@ -40,6 +40,10 @@ on:
         description: 'run the Flutter test gate before signing (no APK from red code)'
         type: boolean
         default: true
+      build_number:
+        description: 'optional versionCode for the APK (empty = whatever the project sets); does not touch the project tree'
+        required: false
+        default: ''
       customer_ref:
         description: 'optional ref for the customer app only (empty = use ref)'
         required: false
@@ -194,6 +198,7 @@ jobs:
           REF_CUSTOMER: ${{ inputs.customer_ref }}
           REF_DRIVER: ${{ inputs.driver_ref }}
           REF_ADMIN: ${{ inputs.admin_ref }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           set -uo pipefail
           if [ "$WHICH" = "all" ]; then APPS="customer driver admin"; else APPS="$WHICH"; fi
@@ -230,7 +235,16 @@ jobs:
             else
               echo "$app: no android/gradle.properties found"; exit 1
             fi
-            ( cd "mobile/apps/$app" && flutter build apk --release ) 2>&1 | tail -12
+            # Optional versionCode for the APK (an input, not a change to the project tree).
+            EXTRA=""
+            if [ -n "${BUILD_NUMBER:-}" ]; then
+              case "$BUILD_NUMBER" in
+                ''|*[!0-9]*) echo "build_number must be a number, got '$BUILD_NUMBER'"; exit 1 ;;
+              esac
+              EXTRA="--build-number $BUILD_NUMBER"
+              echo "$app: building with --build-number $BUILD_NUMBER"
+            fi
+            ( cd "mobile/apps/$app" && flutter build apk --release $EXTRA ) 2>&1 | tail -12
             APK="mobile/apps/$app/build/app/outputs/flutter-apk/app-release.apk"
             [ -f "$APK" ] || { echo "$app: no APK produced"; exit 1; }
             cp "$APK" "/tmp/dist/otlbx-$app-${APP_SHA_ACTUAL:0:8}.apk"
@@ -262,11 +276,16 @@ jobs:
           echo "=== BUILD SUMMARY ==="
           echo "commit: $APP_SHA"
           echo "run: ${{ github.run_number }}"
+          AAPT=$(ls "$ANDROID_SDK_ROOT"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
           for apk in /tmp/dist/*.apk; do
             name=$(basename "$apk")
             size=$(stat -c%s "$apk")
             sum=$(sha256sum "$apk" | cut -d' ' -f1)
-            echo "$name | bytes=$size | sha256=$sum"
+            vc=unknown
+            if [ -n "$AAPT" ]; then
+              vc=$("$AAPT" dump badging "$apk" 2>/dev/null | head -1 | sed -E "s/.*versionCode='([0-9]+)'.*/\1/") || vc=unknown
+            fi
+            echo "$name | bytes=$size | sha256=$sum | versionCode=$vc"
           done
 
       - name: Upload the APKs as artifacts (never as release assets)
