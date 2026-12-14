@@ -44,6 +44,10 @@ on:
         description: 'optional versionCode for the APK (empty = whatever the project sets); does not touch the project tree'
         required: false
         default: ''
+      no_shrink:
+        description: 'build with R8/shrinking off (sets OTLBX_NO_SHRINK=true, which the project reads); for diagnosing minification'
+        type: boolean
+        default: false
       customer_ref:
         description: 'optional ref for the customer app only (empty = use ref)'
         required: false
@@ -199,6 +203,7 @@ jobs:
           REF_DRIVER: ${{ inputs.driver_ref }}
           REF_ADMIN: ${{ inputs.admin_ref }}
           BUILD_NUMBER: ${{ inputs.build_number }}
+          OTLBX_NO_SHRINK: ${{ inputs.no_shrink }}
         run: |
           set -uo pipefail
           if [ "$WHICH" = "all" ]; then APPS="customer driver admin"; else APPS="$WHICH"; fi
@@ -232,6 +237,7 @@ jobs:
                 printf '\norg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g\n' >> "$GP"
               fi
               echo "$app gradle jvmargs: $(grep '^org.gradle.jvmargs' "$GP" | tail -1)"
+              echo "$app OTLBX_NO_SHRINK=${OTLBX_NO_SHRINK:-unset}"
             else
               echo "$app: no android/gradle.properties found"; exit 1
             fi
