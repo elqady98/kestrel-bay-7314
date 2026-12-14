@@ -384,7 +384,7 @@ jobs:
           # repo root or at mobile/, so pub get only works inside each project.
           # tool/test.sh is the repo's own runner: it pins TZ=UTC, which is what the goldens were
           # generated in. Calling flutter test directly makes goldens fail by the UTC offset.
-          for app in ../../packages/otlbx_shared apps/customer apps/driver apps/admin; do
+          for app in packages/otlbx_shared apps/customer apps/driver apps/admin; do
             NAME=$(basename "$app")
             echo "== $NAME =="
             ( cd "$app" && flutter pub get > "/tmp/pubget-$NAME.out" 2>&1 )
