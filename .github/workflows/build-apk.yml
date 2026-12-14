@@ -154,11 +154,23 @@ jobs:
           mkdir -p "$RUNNER_TEMP/keys"
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keys/otlbx-release.jks"
           chmod 600 "$RUNNER_TEMP/keys/otlbx-release.jks"
-          keytool -list \
-            -keystore "$RUNNER_TEMP/keys/otlbx-release.jks" \
-            -storepass:env OTLBX_KEYSTORE_PASSWORD \
-            -alias otlbx 2>/dev/null | grep -E 'Alias name|Entry type' || {
-              echo "the keystore did not open with the stored password, or the alias otlbx is not in it"; exit 1; }
+          # `keytool -list` without -v prints "alias, date, PrivateKeyEntry" and never the words
+          # "Alias name" / "Entry type", so grepping for those made a good keystore look broken
+          # (run #1 failed here with the correct keystore and the correct password).
+          # Check the exit status, then read -v output for the entry type, and require the
+          # certificate fingerprint to be the release key's.
+          if ! keytool -list -v \
+                 -keystore "$RUNNER_TEMP/keys/otlbx-release.jks" \
+                 -storepass:env OTLBX_KEYSTORE_PASSWORD \
+                 -alias otlbx > "$RUNNER_TEMP/keys/keytool.txt" 2>&1; then
+            echo "the keystore did not open with the stored password"; exit 1
+          fi
+          grep -q 'Entry type: PrivateKeyEntry' "$RUNNER_TEMP/keys/keytool.txt" || {
+            echo "alias otlbx is not a private key entry in this keystore"; exit 1; }
+          GOT_CERT=$(grep -i 'SHA256:' "$RUNNER_TEMP/keys/keytool.txt" | head -1 | sed 's/.*SHA256://' | tr -d ' :' | tr 'A-F' 'a-f')
+          [ "$GOT_CERT" = "$EXPECTED_CERT_SHA256" ] || {
+            echo "keystore certificate is not the release key: got ${GOT_CERT:-none}, expected $EXPECTED_CERT_SHA256"; exit 1; }
+          echo "keystore opens, alias otlbx is a private key entry, certificate fingerprint matches the release key"
 
       - name: Build the release APK(s)
         env:
