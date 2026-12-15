@@ -96,8 +96,13 @@ jobs:
       DB_PORT: ${{ inputs.db_engine == 'mysql' && '3307' || '3306' }}
       PHPUNIT_CONFIG: ${{ inputs.db_engine == 'mysql' && 'phpunit.mysql.xml' || 'phpunit.mariadb.xml' }}
       DB_DATABASE: erp_test
+      # The one place the credentials are decided. mysql:8.4 here runs root with an EMPTY password
+      # (MYSQL_ALLOW_EMPTY_PASSWORD) and mariadb:11.4 runs root/root; every consumer below - the
+      # shard config, the create-database probe, the table probe - reads these two, so there is no
+      # second hand-kept copy to drift (2026-12-15: the mariadb config's erp/erp account had no
+      # grant on erp_test_N and every shard died in setup).
       DB_USERNAME: root
-      DB_PASSWORD: root
+      DB_PASSWORD: ${{ (inputs.db_engine || 'mariadb') == 'mariadb' && 'root' || '' }}
       SESSION_DRIVER: array
       CACHE_STORE: array
       QUEUE_CONNECTION: sync
@@ -218,6 +223,7 @@ jobs:
           mapfile -t FILES < <(find tests/Unit tests/Feature -name '*Test.php' | sort)
           TOTAL=${#FILES[@]}
           echo "test files: $TOTAL in $SHARDS shards"
+          UNFINISHED=0
           for i in $(seq 0 $((SHARDS-1))); do
             LIST=/tmp/shard-$i.list
             : > "$LIST"
@@ -231,34 +237,80 @@ jobs:
             # fixture collision that produced 312 duplicate-key/foreign-key errors before. Write a
             # runner-local copy of the chosen config with only that one force removed; the engine,
             # host, port and credentials stay exactly as the project wrote them.
+            # The connection is written INTO the shard's config from the job env, so the config and
+            # the job say the same thing. Two hand-written configs, one per engine, is what let
+            # a9ea574 fix the mysql case and break mariadb: phpunit.mariadb.xml carried erp/erp, an
+            # account the service grants on erp_test only - not on erp_test_N - so all 8 shards
+            # errored in setup and wrote nothing (tables=0, 3136 errors, 9.2s, 2026-12-15).
             SHARD_CFG="phpunit.shard$i.xml"
-            sed 's/\(<env name="DB_DATABASE"[^>]*\) force="true"/\1/' "$PHPUNIT_CONFIG" > "$SHARD_CFG"
-            if grep -q 'name="DB_DATABASE"[^>]*force="true"' "$SHARD_CFG"; then
-              echo "shard $i: could not relax DB_DATABASE in $SHARD_CFG"; exit 1
+            sed -E \
+              -e "s#(<env name=\"DB_HOST\"[^>]*value=\")[^\"]*#\1${DB_HOST}#" \
+              -e "s#(<env name=\"DB_PORT\"[^>]*value=\")[^\"]*#\1${DB_PORT}#" \
+              -e "s#(<env name=\"DB_USERNAME\"[^>]*value=\")[^\"]*#\1${DB_USERNAME}#" \
+              -e "s#(<env name=\"DB_PASSWORD\"[^>]*value=\")[^\"]*#\1${DB_PASSWORD}#" \
+              -e "s#(<env name=\"DB_DATABASE\"[^>]*value=\")[^\"]*#\1${SHARD_DB}#" \
+              "$PHPUNIT_CONFIG" > "$SHARD_CFG"
+            for want in DB_HOST DB_PORT DB_USERNAME DB_PASSWORD DB_DATABASE; do
+              grep -q "name=\"$want\"" "$SHARD_CFG" || { echo "shard $i: $want missing from $SHARD_CFG"; exit 1; }
+            done
+            grep -q "name=\"DB_DATABASE\" value=\"$SHARD_DB\"" "$SHARD_CFG" \
+              || { echo "shard $i: DB_DATABASE was not rewritten to $SHARD_DB in $SHARD_CFG"; exit 1; }
+            # Guard the credential expression itself: in GitHub expressions an empty string is
+            # falsy, so `engine == 'mysql' && '' || 'root'` silently yields root and mysql would be
+            # handed a password its root account does not have - the same failure a9ea574 caused in
+            # the other direction. Assert what each engine must see before phpunit runs.
+            if [ "${DB_ENGINE:-mariadb}" = "mysql" ] && [ -n "$DB_PASSWORD" ]; then
+              echo "shard $i: mysql connects as root with an EMPTY password, but DB_PASSWORD is set"; exit 1
             fi
-            php -r '$pw = getenv("DB_ENGINE") === "mysql" ? "" : (getenv("DB_PASSWORD") ?: "root"); $pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", $pw === false ? "root" : $pw); $pdo->exec("DROP DATABASE IF EXISTS " . $argv[1]); $pdo->exec("CREATE DATABASE " . $argv[1]);' "$SHARD_DB" \
+            if [ "${DB_ENGINE:-mariadb}" = "mariadb" ] && [ -z "$DB_PASSWORD" ]; then
+              echo "shard $i: mariadb connects as root/root, but DB_PASSWORD is empty"; exit 1
+            fi
+            echo "shard $i: config says $(sed -n 's/.*name="DB_USERNAME" value="\([^"]*\)".*/user=\1/p' "$SHARD_CFG") db=$(sed -n 's/.*name="DB_DATABASE" value="\([^"]*\)".*/\1/p' "$SHARD_CFG")"
+            php -r '$pdo = new PDO("mysql:host=" . getenv("DB_HOST") . ";port=" . getenv("DB_PORT"), getenv("DB_USERNAME"), getenv("DB_PASSWORD")); $pdo->exec("DROP DATABASE IF EXISTS " . $argv[1]); $pdo->exec("CREATE DATABASE " . $argv[1]);' "$SHARD_DB" \
               || { echo "shard $i: could not create database $SHARD_DB"; exit 1; }
             export DB_DATABASE="$SHARD_DB"
             echo "shard $i: DB_DATABASE=$DB_DATABASE"
             START=$(date +%s)
-            timeout 1500 env -u DB_PASSWORD -u DB_USERNAME -u DB_HOST -u DB_PORT vendor/bin/phpunit -c "$SHARD_CFG" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+            timeout 1500 vendor/bin/phpunit -c "$SHARD_CFG" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
             RC=$?
-            if ! grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out"; then
+            if ! grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out" || [ "$RC" -gt 1 ]; then
               # The process was killed rather than the tests failing (seen as "Premature end of
               # PHP process"). Killing is random, so one retry separates a kill from a real failure.
               echo "shard $i: no summary (exit=$RC) - retrying once"
               rm -f "/tmp/junit-$i.xml"
-              timeout 1500 env -u DB_PASSWORD -u DB_USERNAME -u DB_HOST -u DB_PORT vendor/bin/phpunit -c "$SHARD_CFG" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+              timeout 1500 vendor/bin/phpunit -c "$SHARD_CFG" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
               RC=$?
+            fi
+            # rc=2 is PHPUnit's setup/usage error, not a failed test. A shard that exits 2 did not
+            # measure the commit, so it counts as unfinished and the round is NO RESULT. On
+            # 2026-12-15 eight shards exited 2 in 9.2s with tables=0 and the report read
+            # "8/8 shards, 3468 tests, 3136 errors" - a verdict about nothing.
+            if [ "$RC" -gt 1 ]; then
+              UNFINISHED=$((UNFINISHED+1))
+              echo "shard $i: rc=$RC is a setup error, not a test failure - counted as unfinished"
             fi
             SECS=$(( $(date +%s) - START ))
             if grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out"; then SUM=summary; else SUM=no-summary; fi
             echo "shard $i: exit=$RC ${SECS}s $SUM"
           done
           echo "--- which database did the shards actually write to?"
-          php -r '$pw = getenv("DB_ENGINE") === "mysql" ? "" : (getenv("DB_PASSWORD") ?: "root"); $pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", $pw === false ? "root" : $pw); for ($i = -1; $i < 8; $i++) { $db = $i < 0 ? "erp_test" : "erp_test_" . $i; try { $n = $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = " . $pdo->quote($db))->fetchColumn(); } catch (Throwable $e) { $n = "?"; } echo "database " . $db . ": tables=" . $n . PHP_EOL; }'
+          php -r '$pdo = new PDO("mysql:host=" . getenv("DB_HOST") . ";port=" . getenv("DB_PORT"), getenv("DB_USERNAME"), getenv("DB_PASSWORD")); for ($i = -1; $i < 8; $i++) { $db = $i < 0 ? "erp_test" : "erp_test_" . $i; try { $n = $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = " . $pdo->quote($db))->fetchColumn(); } catch (Throwable $e) { $n = "?"; } echo "database " . $db . ": tables=" . $n . PHP_EOL; }' | tee /tmp/db_tables.txt
+          MIN_TABLES=$(sed -n 's/^database erp_test_[0-7]: tables=\([0-9]*\)$/\1/p' /tmp/db_tables.txt | sort -n | head -1)
+          MIN_TABLES=${MIN_TABLES:-0}
+          echo "$MIN_TABLES" > /tmp/db_tables.min
+          echo "db_tables_min=$MIN_TABLES"
           echo "output lines kept on the runner: $(cat /tmp/phpunit-*.out 2>/dev/null | wc -l)"
-          grep -m3 -E '^(PHP Fatal error|PHP Parse error|Fatal error|Uncaught)' /tmp/phpunit-*.out 2>/dev/null | cut -c1-200 || true
+          # A verdict with no readable reason is the same disease as a failure with no message:
+          # the first lines of the first shard that produced no summary are printed ALWAYS, not
+          # only when the dispatch input asks for failure messages.
+          FIRST_BAD=$(grep -L -E '^(Tests: |OK \(|OK, but|No tests executed)' /tmp/phpunit-*.out 2>/dev/null | head -1)
+          if [ -n "$FIRST_BAD" ]; then
+            echo "--- first lines of $FIRST_BAD:"
+            head -5 "$FIRST_BAD" | cut -c1-220
+          fi
+          grep -m3 -E '^(PHP Fatal error|PHP Parse error|Fatal error|Uncaught|SQLSTATE|Access denied)' /tmp/phpunit-*.out 2>/dev/null | cut -c1-220 || true
+          echo "$UNFINISHED" > /tmp/unfinished.count
+          echo "unfinished_shards=$UNFINISHED"
           exit 0
 
       - name: Report the numbers
@@ -334,9 +386,22 @@ jobs:
                           lastlines.append("%s -> %s" % (label, tail))
               expected = 8
               crashed = expected - shards_done
-              ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
+              def read_int(path):
+                  try:
+                      return int(open(path).read().strip())
+                  except Exception:
+                      return -1
+              unfinished = read_int("/tmp/unfinished.count")
+              tables_min = read_int("/tmp/db_tables.min")
+              # A round is a measurement only when every shard produced a result AND the shard
+              # databases actually hold a schema. Both were visible in the 2026-12-15 log and
+              # neither was a guard: 8/8 shards, 3468 tests, 3136 errors, no tables.
+              ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0
+                    and unfinished == 0 and tables_min > 0)
               open("state/status", "w").write(("pass" if ok else "fail") + "\n")
-              if ok:
+              if unfinished > 0 or tables_min == 0:
+                  verdict = "NO RESULT"
+              elif ok:
                   verdict = "PASS"
               elif fails > 0 or errs > 0:
                   verdict = "FAIL"
@@ -350,6 +415,8 @@ jobs:
               print("failures:", fails)
               print("errors:", errs)
               print("skipped:", skips)
+              print("unfinished_shards:", unfinished)
+              print("db_tables_min:", tables_min)
               print("time_s:", round(seconds, 1))
               print("verdict:", verdict)
               if crashed:
