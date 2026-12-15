@@ -210,6 +210,10 @@ jobs:
           # taking the whole run with it.
           SHARDS=8
           echo "engine=${DB_ENGINE:-mariadb} config=$PHPUNIT_CONFIG db=${DB_HOST:-127.0.0.1}:${DB_PORT:-3306}"
+          # Laravel reads DB_* from $_SERVER before $_ENV, so the job-level env (root/root) beat the
+          # phpunit config's forced values and the mysql run connected as root with a password the
+          # server does not have: 3136 errors of "1045 Access denied ... (using password: YES)".
+          # The phpunit process gets its database settings from the config file alone.
           [ -f "$PHPUNIT_CONFIG" ] || { echo "no such phpunit config: $PHPUNIT_CONFIG"; exit 1; }
           mapfile -t FILES < <(find tests/Unit tests/Feature -name '*Test.php' | sort)
           TOTAL=${#FILES[@]}
@@ -237,14 +241,14 @@ jobs:
             export DB_DATABASE="$SHARD_DB"
             echo "shard $i: DB_DATABASE=$DB_DATABASE"
             START=$(date +%s)
-            timeout 1500 vendor/bin/phpunit -c "$SHARD_CFG" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+            timeout 1500 env -u DB_PASSWORD -u DB_USERNAME -u DB_HOST -u DB_PORT vendor/bin/phpunit -c "$SHARD_CFG" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
             RC=$?
             if ! grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out"; then
               # The process was killed rather than the tests failing (seen as "Premature end of
               # PHP process"). Killing is random, so one retry separates a kill from a real failure.
               echo "shard $i: no summary (exit=$RC) - retrying once"
               rm -f "/tmp/junit-$i.xml"
-              timeout 1500 vendor/bin/phpunit -c "$SHARD_CFG" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+              timeout 1500 env -u DB_PASSWORD -u DB_USERNAME -u DB_HOST -u DB_PORT vendor/bin/phpunit -c "$SHARD_CFG" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
               RC=$?
             fi
             SECS=$(( $(date +%s) - START ))
