@@ -1,7 +1,8 @@
 name: erp suite
 
 # This repository holds no project code. The workflow clones the private repo at run time with a
-# read-only deploy key and runs the full PHP suite there on MariaDB, the engine production runs on.
+# read-only deploy key and runs the full PHP suite there, on MariaDB by default (the engine
+# production runs on) or on MySQL when the db_engine input says so.
 # It cannot push anywhere: permissions are contents:read and the key has no write access.
 #
 # Every 5 minutes it asks the private repo for its HEAD sha without cloning. Same sha as the last
@@ -33,6 +34,14 @@ on:
         type: boolean
         required: false
         default: false
+      db_engine:
+        description: 'database engine: mariadb (production, phpunit.mariadb.xml, port 3306) or mysql (phpunit.mysql.xml, port 3307, root with an empty password)'
+        type: choice
+        options:
+          - mariadb
+          - mysql
+        required: false
+        default: mariadb
   push:
     branches: [ main ]
   schedule:
@@ -53,17 +62,26 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 180
     services:
-      mariadb:
-        image: mariadb:11.4
+      # One service, two engines. The suite's own phpunit config decides the credentials and the
+      # port, so the engine has to answer on the port that config forces:
+      #   phpunit.mariadb.xml -> 3306, user erp/erp (production's engine)
+      #   phpunit.mysql.xml   -> 3307, root with an EMPTY password (force="true", so the config
+      #                          wins over any env var: the server has to accept an empty password)
+      db:
+        image: "${{ inputs.db_engine == 'mysql' && 'mysql:8.4' || 'mariadb:11.4' }}"
         env:
           MARIADB_ROOT_PASSWORD: root
           MARIADB_DATABASE: erp_test
           MARIADB_USER: erp
           MARIADB_PASSWORD: erp
+          MYSQL_ROOT_PASSWORD: ''
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_DATABASE: erp_test
         ports:
-          - 3306:3306
+          - "${{ inputs.db_engine == 'mysql' && '3307:3306' || '3306:3306' }}"
         options: >-
-          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-cmd="${{ inputs.db_engine == 'mysql' && 'mysqladmin ping -h 127.0.0.1 -u root' || 'healthcheck.sh --connect --innodb_initialized' }}"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=20
@@ -74,10 +92,12 @@ jobs:
       SHOW_MESSAGES: ${{ inputs.show_failure_messages && 'true' || 'false' }}
       DB_CONNECTION: mysql
       DB_HOST: 127.0.0.1
-      DB_PORT: 3306
+      DB_ENGINE: ${{ inputs.db_engine || 'mariadb' }}
+      DB_PORT: ${{ inputs.db_engine == 'mysql' && '3307' || '3306' }}
+      PHPUNIT_CONFIG: ${{ inputs.db_engine == 'mysql' && 'phpunit.mysql.xml' || 'phpunit.mariadb.xml' }}
       DB_DATABASE: erp_test
       DB_USERNAME: root
-      DB_PASSWORD: root
+      DB_PASSWORD: ${{ inputs.db_engine == 'mysql' && '' || 'root' }}
       SESSION_DRIVER: array
       CACHE_STORE: array
       QUEUE_CONNECTION: sync
@@ -189,6 +209,8 @@ jobs:
           # separate processes, separate junit files, one crashed shard fails by name instead of
           # taking the whole run with it.
           SHARDS=8
+          echo "engine=${DB_ENGINE:-mariadb} config=$PHPUNIT_CONFIG db=${DB_HOST:-127.0.0.1}:${DB_PORT:-3306}"
+          [ -f "$PHPUNIT_CONFIG" ] || { echo "no such phpunit config: $PHPUNIT_CONFIG"; exit 1; }
           mapfile -t FILES < <(find tests/Unit tests/Feature -name '*Test.php' | sort)
           TOTAL=${#FILES[@]}
           echo "test files: $TOTAL in $SHARDS shards"
@@ -200,19 +222,29 @@ jobs:
             # with fixed keys leak across shards and show up as "Duplicate entry" / foreign-key errors.
             # SQLite hid this (each process got a fresh :memory:). Every shard gets its own database.
             SHARD_DB="erp_test_$i"
-            php -r '$pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", getenv("DB_PASSWORD") ?: "root"); $pdo->exec("DROP DATABASE IF EXISTS " . $argv[1]); $pdo->exec("CREATE DATABASE " . $argv[1]);' "$SHARD_DB" \
+            # phpunit.mysql.xml marks DB_DATABASE force="true", which makes it win over the exported
+            # DB_DATABASE and puts every shard back on the same database - the exact cross-shard
+            # fixture collision that produced 312 duplicate-key/foreign-key errors before. Write a
+            # runner-local copy of the chosen config with only that one force removed; the engine,
+            # host, port and credentials stay exactly as the project wrote them.
+            SHARD_CFG="phpunit.shard$i.xml"
+            sed 's/\(<env name="DB_DATABASE"[^>]*\) force="true"/\1/' "$PHPUNIT_CONFIG" > "$SHARD_CFG"
+            if grep -q 'name="DB_DATABASE"[^>]*force="true"' "$SHARD_CFG"; then
+              echo "shard $i: could not relax DB_DATABASE in $SHARD_CFG"; exit 1
+            fi
+            php -r '$pw = getenv("DB_PASSWORD"); $pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", $pw === false ? "root" : $pw); $pdo->exec("DROP DATABASE IF EXISTS " . $argv[1]); $pdo->exec("CREATE DATABASE " . $argv[1]);' "$SHARD_DB" \
               || { echo "shard $i: could not create database $SHARD_DB"; exit 1; }
             export DB_DATABASE="$SHARD_DB"
             echo "shard $i: DB_DATABASE=$DB_DATABASE"
             START=$(date +%s)
-            timeout 1500 vendor/bin/phpunit -c phpunit.mariadb.xml --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+            timeout 1500 vendor/bin/phpunit -c "$SHARD_CFG" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
             RC=$?
             if ! grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out"; then
               # The process was killed rather than the tests failing (seen as "Premature end of
               # PHP process"). Killing is random, so one retry separates a kill from a real failure.
               echo "shard $i: no summary (exit=$RC) - retrying once"
               rm -f "/tmp/junit-$i.xml"
-              timeout 1500 vendor/bin/phpunit -c phpunit.mariadb.xml --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+              timeout 1500 vendor/bin/phpunit -c "$SHARD_CFG" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
               RC=$?
             fi
             SECS=$(( $(date +%s) - START ))
@@ -220,7 +252,7 @@ jobs:
             echo "shard $i: exit=$RC ${SECS}s $SUM"
           done
           echo "--- which database did the shards actually write to?"
-          php -r '$pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", getenv("DB_PASSWORD") ?: "root"); for ($i = -1; $i < 8; $i++) { $db = $i < 0 ? "erp_test" : "erp_test_" . $i; try { $n = $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = " . $pdo->quote($db))->fetchColumn(); } catch (Throwable $e) { $n = "?"; } echo "database " . $db . ": tables=" . $n . PHP_EOL; }'
+          php -r '$pw = getenv("DB_PASSWORD"); $pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", $pw === false ? "root" : $pw); for ($i = -1; $i < 8; $i++) { $db = $i < 0 ? "erp_test" : "erp_test_" . $i; try { $n = $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = " . $pdo->quote($db))->fetchColumn(); } catch (Throwable $e) { $n = "?"; } echo "database " . $db . ": tables=" . $n . PHP_EOL; }'
           echo "output lines kept on the runner: $(cat /tmp/phpunit-*.out 2>/dev/null | wc -l)"
           grep -m3 -E '^(PHP Fatal error|PHP Parse error|Fatal error|Uncaught)' /tmp/phpunit-*.out 2>/dev/null | cut -c1-200 || true
           exit 0
