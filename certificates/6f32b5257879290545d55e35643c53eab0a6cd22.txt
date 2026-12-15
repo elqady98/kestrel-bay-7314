@@ -1,0 +1,1 @@
+result=FAIL commit=6f32b5257879290545d55e35643c53eab0a6cd22 engine=mariadb shards_done=8/8 db_tables=162 run_id=49489555592 run=https://github.com/elqady98/kestrel-bay-7314/actions/runs/49489555592 ref=6f32b5257879290545d55e35643c53eab0a6cd22 tests=3472 assertions=71734 failures=1 errors=0 skipped=4 at=2026-12-15T08:09:13Z
