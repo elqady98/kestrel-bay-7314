@@ -64,3 +64,27 @@ is the opposite: it is the thing the build exists to produce, so it has to leave
 **Rule:** the test workflows upload nothing. The APK build uploads artifacts and never creates a
 release asset - an artifact needs a signed-in GitHub account to download, while a release asset is a
 plain public link. Artifacts are kept for seven days.
+
+## 7. Laravel reads DB_* from $_SERVER before $_ENV, so job env beats phpunit.xml
+
+Two rounds were lost to this. `phpunit.mysql.xml` declares `<env name="DB_PASSWORD" value="" force="true"/>`,
+which is supposed to win. It does not win against the job's `env:` block: Laravel's env repository
+puts `ServerConstAdapter` (`$_SERVER`) ahead of `EnvConstAdapter` (`$_ENV`), and a job-level
+`DB_PASSWORD: root` lands in `$_SERVER`. The run then connects as `root` with a password the server
+does not have: 3468 tests, 0 failures, 3136 errors, every one of them
+`SQLSTATE[HY000] [1045] Access denied for user 'root' (using password: YES)`, finished in 6 seconds.
+
+**Rule:** the phpunit process gets its database settings from the config file alone. Run it as
+`env -u DB_PASSWORD -u DB_USERNAME -u DB_HOST -u DB_PORT vendor/bin/phpunit -c <config> ...`.
+Read a run with thousands of connection errors as NO RESULT, never as a red suite.
+
+## 8. force="true" on DB_DATABASE puts every shard on one database
+
+`phpunit.mysql.xml` marks `DB_DATABASE` as `force="true"`, which overrides the `export DB_DATABASE`
+the shard loop sets for isolation. All eight shards then share `erp_test`, and fixed fixture keys
+collide across shards: duplicate-key and foreign-key errors that look like product failures and are
+not. This is where the earlier "312 errors" came from.
+
+**Rule:** each shard writes a runner-local copy of the chosen config with only that one `force`
+removed (`sed` on the `DB_DATABASE` line) and runs `-c phpunit.shard$i.xml`. Engine, host, port and
+credentials stay exactly as the project wrote them, and nothing is committed to the project tree.
