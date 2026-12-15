@@ -499,6 +499,10 @@ jobs:
           # The four fields the certificate is worthless without, checked before anything is
           # published: a full sha, an engine, 8/8 shards, and a table count that is not zero.
           [ "${#SHA}" -eq 40 ] || { echo "certificate: refusing to publish - no full sha in the line"; exit 1; }
+          # A gate on sqlite is not a gate: production is MariaDB and the sqlite config is
+          # :memory:, so it measures a database nobody deploys. Refused by name, before the
+          # generic engine check, so the log says why instead of "no engine".
+          case "$LINE" in *engine=sqlite*) echo "certificate: refusing to publish - engine=sqlite is not a gate"; exit 1 ;; esac
           case "$LINE" in *engine=mariadb*|*engine=mysql*) ;; *) echo "certificate: refusing to publish - no engine"; exit 1 ;; esac
           case "$LINE" in *shards_done=8/8*) ;; *) echo "certificate: refusing to publish - shards_done is not 8/8"; exit 1 ;; esac
           case "$LINE" in *db_tables=0*) echo "certificate: refusing to publish - db_tables=0"; exit 1 ;; esac
