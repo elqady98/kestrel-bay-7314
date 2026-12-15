@@ -1,0 +1,201 @@
+name: gate static
+
+# The three static checks the gate now runs before the shards, measured with REAL php against the
+# real tree: does every php file parse, is a method defined twice in one class, is a uri registered
+# twice. A guard that has only ever run against a stub is not a guard, and a guard that refuses a
+# healthy tree stops everything - so both directions are measured here, on a branch that has not
+# been merged yet.
+#
+# This repository holds no project code. The workflow clones the private repo at run time with a
+# read-only deploy key. It cannot push anywhere.
+#
+# Public log rule: numbers only. File names are printed only when show_names is set on the dispatch.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: branch or commit sha in the private repo to scan
+        required: false
+        default: main
+      checks_ref:
+        description: branch in the private repo that carries the scanners (scripts/gate.sh)
+        required: false
+        default: ci/canonical-gate
+      show_names:
+        description: print file names for parse failures and duplicates
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PRIVATE_REPO: elqady4/otlbx-erp
+      REF: ${{ inputs.ref || 'main' }}
+      CHECKS_REF: ${{ inputs.checks_ref || 'ci/canonical-gate' }}
+      SHOW_NAMES: ${{ inputs.show_names && 'true' || 'false' }}
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: erp_test
+      DB_USERNAME: root
+      DB_PASSWORD: root
+      SESSION_DRIVER: array
+      CACHE_STORE: array
+      QUEUE_CONNECTION: sync
+      MAIL_MAILER: array
+      COMPOSER_PROCESS_TIMEOUT: 0
+      COMPOSER_NO_INTERACTION: 1
+      COMPOSER_NO_AUDIT: 1
+    services:
+      db:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: erp_test
+        ports:
+          - "3306:3306"
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - name: Load the read-only deploy key
+        env:
+          KEY_B64: ${{ secrets.ERP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEY_B64" ] || { echo "secret ERP_DEPLOY_KEY is empty"; exit 1; }
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s' "$KEY_B64" | base64 -d > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Clone the tree to scan and the scanners to use
+        run: |
+          set -euo pipefail
+          git clone --quiet "git@github.com:${PRIVATE_REPO}.git" src
+          git -C src checkout --quiet --detach "$REF"
+          echo "SCANNED_SHA=$(git -C src rev-parse HEAD)" >> "$GITHUB_ENV"
+          git -C src fetch --quiet origin "$CHECKS_REF"
+          git -C src show FETCH_HEAD:scripts/gate.sh > /tmp/gate_checks.sh
+          echo "CHECKS_SHA=$(git -C src rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
+          echo "scanned ${REF} at $(git -C src rev-parse HEAD)"
+          echo "scanners from ${CHECKS_REF} at $(git -C src rev-parse FETCH_HEAD)"
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, pdo_mysql, fileinfo, bcmath, openssl, curl, gd, dom, xml, zip, intl
+          coverage: none
+          tools: composer:v2
+
+      - name: "check 1: php -l on every php file the app loads"
+        run: |
+          set -uo pipefail
+          FILES=$(cd src && find app routes database config -name '*.php' -type f 2>/dev/null | sort)
+          N=0; BAD=0; FIRST=""
+          for f in $FILES; do
+            N=$((N+1))
+            if ! out=$(php -l "src/$f" 2>&1); then
+              BAD=$((BAD+1))
+              [ -z "$FIRST" ] && FIRST=$(printf '%s' "$out" | tail -1)
+              if [ "$SHOW_NAMES" = "true" ]; then echo "  parse failure: $f"; fi
+            fi
+          done
+          echo "files_scanned=$N" >> "$GITHUB_ENV"
+          echo "parse_failures=$BAD" >> "$GITHUB_ENV"
+          echo "php -l: scanned $N file(s), $BAD do not parse"
+          if [ "$BAD" -gt 0 ]; then
+            echo "first failure: $FIRST"
+            echo "LINT_VERDICT=FAIL" >> "$GITHUB_ENV"
+          else
+            echo "LINT_VERDICT=PASS" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install PHP dependencies (needed to boot the app for route:list)
+        working-directory: src
+        run: |
+          set -euo pipefail
+          cp -n .env.example .env
+          composer install --prefer-dist --no-interaction --no-progress --quiet
+          php artisan key:generate --ansi --no-interaction
+
+      - name: "check 2 and 3: duplicate methods, duplicate routes"
+        run: |
+          set -uo pipefail
+          # the scanners are the ones in scripts/gate.sh on checks_ref, not a copy pasted here
+          sed -n '/^scan_duplicate_methods() {/,/^}/p' /tmp/gate_checks.sh | sed '1d;$d' | sed "s/^  awk '//" | sed "s/' \"\$@\"\$//" > /tmp/methods.awk
+          sed -n '/^scan_duplicate_routes() {/,/^}/p' /tmp/gate_checks.sh | sed '1d;$d' | sed "s/^  awk '//" | sed "s/' \"\$@\"\$//" > /tmp/routes.awk
+          [ -s /tmp/methods.awk ] || { echo "no scan_duplicate_methods in scripts/gate.sh on $CHECKS_REF"; exit 1; }
+          [ -s /tmp/routes.awk ] || { echo "no scan_duplicate_routes in scripts/gate.sh on $CHECKS_REF"; exit 1; }
+
+          METHOD_FILES=$(cd src && find app -name '*.php' -type f | wc -l)
+          awk -f /tmp/methods.awk $(cd src && find app -name '*.php' -type f) > /tmp/dups.txt 2>/dev/null || true
+          DUP_N=$(grep -c . /tmp/dups.txt 2>/dev/null || true); DUP_N=${DUP_N:-0}
+          echo "method_files=$METHOD_FILES" >> "$GITHUB_ENV"
+          echo "duplicate_methods=$DUP_N" >> "$GITHUB_ENV"
+          echo "duplicate methods: scanned $METHOD_FILES file(s) under app/, found $DUP_N"
+          if [ "$DUP_N" -gt 0 ]; then
+            head -5 /tmp/dups.txt | sed 's/^/  /'
+            echo "METHOD_VERDICT=FAIL" >> "$GITHUB_ENV"
+          else
+            echo "METHOD_VERDICT=PASS" >> "$GITHUB_ENV"
+          fi
+
+          ROUTE_OK=0
+          if (cd src && php artisan route:list --json > /tmp/routes.json 2>/tmp/routes.err); then
+            awk -f /tmp/routes.awk /tmp/routes.json > /tmp/routedups.txt 2>/tmp/routes.stat || true
+            ROUTE_N=$(grep -c . /tmp/routedups.txt 2>/dev/null || true); ROUTE_N=${ROUTE_N:-0}
+            ROUTE_SEEN=$(sed -n 's/^scanned routes: //p' /tmp/routes.stat 2>/dev/null | tail -1)
+            ROUTE_OK=1
+          else
+            ROUTE_N=0; ROUTE_SEEN=0
+            echo "route:list failed:"
+            sed -n '1,5p' /tmp/routes.err | sed 's/^/  /'
+          fi
+          echo "routes_checked=${ROUTE_SEEN:-0}" >> "$GITHUB_ENV"
+          echo "duplicate_routes=$ROUTE_N" >> "$GITHUB_ENV"
+          echo "routes: checked ${ROUTE_SEEN:-0}, duplicates $ROUTE_N"
+          if [ "$ROUTE_OK" != 1 ] || [ "${ROUTE_SEEN:-0}" -eq 0 ]; then
+            echo "ROUTE_VERDICT=NOT MEASURED" >> "$GITHUB_ENV"
+            echo "  the route check did not run - that is NOT a pass"
+          elif [ "$ROUTE_N" -gt 0 ]; then
+            head -5 /tmp/routedups.txt | sed 's/^/  /'
+            echo "ROUTE_VERDICT=FAIL" >> "$GITHUB_ENV"
+          else
+            echo "ROUTE_VERDICT=PASS" >> "$GITHUB_ENV"
+          fi
+
+      - name: Report the numbers
+        if: always()
+        run: |
+          set -uo pipefail
+          echo "=== STATIC RESULT ==="
+          echo "scanned_ref=${REF}"
+          echo "scanned_sha=${SCANNED_SHA:-?}"
+          echo "scanners_from=${CHECKS_REF}"
+          echo "scanners_sha=${CHECKS_SHA:-?}"
+          echo "files_scanned=${files_scanned:-0}"
+          echo "parse_failures=${parse_failures:-?}"
+          echo "method_files=${method_files:-0}"
+          echo "duplicate_methods=${duplicate_methods:-?}"
+          echo "routes_checked=${routes_checked:-0}"
+          echo "duplicate_routes=${duplicate_routes:-?}"
+          L=${LINT_VERDICT:-NOT MEASURED}; M=${METHOD_VERDICT:-NOT MEASURED}; R=${ROUTE_VERDICT:-NOT MEASURED}
+          echo "lint=$L duplicate_methods_verdict=$M duplicate_routes_verdict=$R"
+          if [ "$L" = PASS ] && [ "$M" = PASS ] && [ "$R" = PASS ]; then
+            echo "verdict: PASS"
+            exit 0
+          fi
+          echo "verdict: FAIL"
+          exit 1
