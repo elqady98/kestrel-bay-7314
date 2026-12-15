@@ -97,7 +97,7 @@ jobs:
       PHPUNIT_CONFIG: ${{ inputs.db_engine == 'mysql' && 'phpunit.mysql.xml' || 'phpunit.mariadb.xml' }}
       DB_DATABASE: erp_test
       DB_USERNAME: root
-      DB_PASSWORD: ${{ inputs.db_engine == 'mysql' && '' || 'root' }}
+      DB_PASSWORD: root
       SESSION_DRIVER: array
       CACHE_STORE: array
       QUEUE_CONNECTION: sync
@@ -232,7 +232,7 @@ jobs:
             if grep -q 'name="DB_DATABASE"[^>]*force="true"' "$SHARD_CFG"; then
               echo "shard $i: could not relax DB_DATABASE in $SHARD_CFG"; exit 1
             fi
-            php -r '$pw = getenv("DB_PASSWORD"); $pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", $pw === false ? "root" : $pw); $pdo->exec("DROP DATABASE IF EXISTS " . $argv[1]); $pdo->exec("CREATE DATABASE " . $argv[1]);' "$SHARD_DB" \
+            php -r '$pw = getenv("DB_ENGINE") === "mysql" ? "" : (getenv("DB_PASSWORD") ?: "root"); $pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", $pw === false ? "root" : $pw); $pdo->exec("DROP DATABASE IF EXISTS " . $argv[1]); $pdo->exec("CREATE DATABASE " . $argv[1]);' "$SHARD_DB" \
               || { echo "shard $i: could not create database $SHARD_DB"; exit 1; }
             export DB_DATABASE="$SHARD_DB"
             echo "shard $i: DB_DATABASE=$DB_DATABASE"
@@ -252,7 +252,7 @@ jobs:
             echo "shard $i: exit=$RC ${SECS}s $SUM"
           done
           echo "--- which database did the shards actually write to?"
-          php -r '$pw = getenv("DB_PASSWORD"); $pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", $pw === false ? "root" : $pw); for ($i = -1; $i < 8; $i++) { $db = $i < 0 ? "erp_test" : "erp_test_" . $i; try { $n = $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = " . $pdo->quote($db))->fetchColumn(); } catch (Throwable $e) { $n = "?"; } echo "database " . $db . ": tables=" . $n . PHP_EOL; }'
+          php -r '$pw = getenv("DB_ENGINE") === "mysql" ? "" : (getenv("DB_PASSWORD") ?: "root"); $pdo = new PDO("mysql:host=" . (getenv("DB_HOST") ?: "127.0.0.1") . ";port=" . (getenv("DB_PORT") ?: "3306"), getenv("DB_USERNAME") ?: "root", $pw === false ? "root" : $pw); for ($i = -1; $i < 8; $i++) { $db = $i < 0 ? "erp_test" : "erp_test_" . $i; try { $n = $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = " . $pdo->quote($db))->fetchColumn(); } catch (Throwable $e) { $n = "?"; } echo "database " . $db . ": tables=" . $n . PHP_EOL; }'
           echo "output lines kept on the runner: $(cat /tmp/phpunit-*.out 2>/dev/null | wc -l)"
           grep -m3 -E '^(PHP Fatal error|PHP Parse error|Fatal error|Uncaught)' /tmp/phpunit-*.out 2>/dev/null | cut -c1-200 || true
           exit 0
