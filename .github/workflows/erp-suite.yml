@@ -44,8 +44,11 @@ on:
           - mysql
         required: false
         default: mariadb
-  push:
-    branches: [ main ]
+  # No push trigger on purpose. A push to THIS repository says nothing about the private one, so
+  # every push run measured the private repo's main with default inputs and turned into a number
+  # that travelled as if it were a verdict: 12 of the 31 runs created on 2026-12-15 were push runs,
+  # 7 of them cancelled and none of them used in a report. The 5-minute poll below is what notices
+  # a change in the private repo, and a workflow_dispatch is what measures a chosen commit.
   schedule:
     # The 5-minute poll is what actually notices a push in the PRIVATE repo: a workflow in this
     # public repo cannot be triggered by pushes to another repository, and the private repo has
