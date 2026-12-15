@@ -30,12 +30,12 @@ on:
         description: print failing test names (class::method, data sets stripped)
         type: boolean
         required: false
-        default: true
+        default: false
       show_failure_messages:
         description: print the first lines of each failure message, with long numbers masked
         type: boolean
         required: false
-        default: true
+        default: false
       db_engine:
         description: 'database engine: mariadb (production, phpunit.mariadb.xml, port 3306) or mysql (phpunit.mysql.xml, port 3307, root with an empty password)'
         type: choice
