@@ -3,7 +3,9 @@ name: erp suite
 # This repository holds no project code. The workflow clones the private repo at run time with a
 # read-only deploy key and runs the full PHP suite there, on MariaDB by default (the engine
 # production runs on) or on MySQL when the db_engine input says so.
-# It cannot push anywhere: permissions are contents:read and the key has no write access.
+# It has exactly one write path: a certificate commit on the gate-certificates branch of THIS
+# repository, made with the workflow's own token. It cannot push to a private repo (the deploy
+# keys are read-only) and no step writes main.
 #
 # Every 5 minutes it asks the private repo for its HEAD sha without cloning. Same sha as the last
 # run and that run passed -> it stops in seconds before installing anything. A new sha, or a last
@@ -52,7 +54,9 @@ on:
     - cron: '0 1 * * *'
 
 permissions:
-  contents: read
+  # Write is needed for one thing only: the certificate commit on gate-certificates. The deploy
+  # keys that read the private repos are read-only, so this token cannot reach them.
+  contents: write
 
 jobs:
   php-suite:
@@ -419,6 +423,26 @@ jobs:
               print("db_tables_min:", tables_min)
               print("time_s:", round(seconds, 1))
               print("verdict:", verdict)
+              open("state/verdict", "w").write(verdict + "\n")
+              if verdict in ("PASS", "FAIL"):
+                  # Four fields make this a certificate instead of a claim, and they go on ONE
+                  # line: the full sha of the private commit, the engine it ran on, 8/8 shards,
+                  # and the tables the shards actually wrote. A certificate missing any of the
+                  # four is not a certificate (2026-12-15).
+                  import datetime
+                  cert = ("result=%s commit=%s engine=%s shards_done=%d/%d db_tables=%d "
+                          "run_id=%s run=https://github.com/%s/actions/runs/%s ref=%s "
+                          "tests=%d assertions=%d failures=%d errors=%d skipped=%d at=%s"
+                          % (verdict, sha, os.environ.get("DB_ENGINE", "?"),
+                             shards_done, expected, tables_min,
+                             os.environ.get("GITHUB_RUN_ID", "?"),
+                             os.environ.get("GITHUB_REPOSITORY", "?"),
+                             os.environ.get("GITHUB_RUN_ID", "?"),
+                             os.environ.get("REF", "?"),
+                             tests, assertions, fails, errs, skips,
+                             datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")))
+                  open("state/certificate", "w").write(cert + "\n")
+                  print("certificate:", cert)
               if crashed:
                   print("not measured: %d shard(s) produced no junit even after a retry - that is NO RESULT, not a test failure" % crashed)
               if messages and os.environ.get("SHOW_MESSAGES", "false") == "true":
@@ -448,9 +472,57 @@ jobs:
               print("=== SUITE RESULT ===")
               print("verdict: NO RESULT")
               print("the report script crashed before finishing - NO RESULT, not a test failure")
+              try:
+                  open("state/verdict", "w").write("NO RESULT\n")
+              except Exception:
+                  pass
               print("REPORT_CRASH")
               sys.exit(1)
           PY
+
+      - name: Publish the certificate
+        if: always() && steps.decide.outputs.skip != 'true'
+        env:
+          CERT_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          if [ ! -f state/certificate ]; then
+            echo "certificate: nothing to publish - the verdict is not PASS or FAIL"
+            echo "verdict was: $(cat state/verdict 2>/dev/null || echo unknown)"
+            exit 0
+          fi
+          LINE=$(head -1 state/certificate)
+          SHA=$(printf '%s\n' "$LINE" | sed -n 's/^.*commit=\([0-9a-f]\{40\}\).*$/\1/p')
+          # The four fields the certificate is worthless without, checked before anything is
+          # published: a full sha, an engine, 8/8 shards, and a table count that is not zero.
+          [ "${#SHA}" -eq 40 ] || { echo "certificate: refusing to publish - no full sha in the line"; exit 1; }
+          case "$LINE" in *engine=mariadb*|*engine=mysql*) ;; *) echo "certificate: refusing to publish - no engine"; exit 1 ;; esac
+          case "$LINE" in *shards_done=8/8*) ;; *) echo "certificate: refusing to publish - shards_done is not 8/8"; exit 1 ;; esac
+          case "$LINE" in *db_tables=0*) echo "certificate: refusing to publish - db_tables=0"; exit 1 ;; esac
+          case "$LINE" in *db_tables=*) ;; *) echo "certificate: refusing to publish - no db_tables"; exit 1 ;; esac
+
+          rm -rf /tmp/certs
+          git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.git" /tmp/certs
+          cd /tmp/certs
+          if git ls-remote --exit-code --heads origin gate-certificates >/dev/null 2>&1; then
+            git fetch --quiet --depth 1 origin gate-certificates
+            git checkout --quiet -B gate-certificates FETCH_HEAD
+          else
+            echo "certificate: first certificate on this repository, creating the branch"
+            git checkout --quiet --orphan gate-certificates
+            git rm -rq --cached . >/dev/null 2>&1 || true
+            find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          fi
+          mkdir -p certificates
+          printf '%s\n' "$LINE" > "certificates/$SHA.txt"
+          grep -qxF "$LINE" certificates/index.txt 2>/dev/null || printf '%s\n' "$LINE" >> certificates/index.txt
+          git add certificates
+          git -c user.name="erp-suite gate" -c user.email="erp-suite-gate@users.noreply.github.com" \
+              commit -q -m "certificate: $SHA" -- certificates
+          # The token stays out of the URL, so a failed push cannot print it.
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CERT_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="$AUTH" push --quiet origin gate-certificates
+          echo "certificate published: certificates/$SHA.txt on branch gate-certificates"
 
       - name: Remember this commit's verdict
         if: always() && steps.decide.outputs.skip != 'true'

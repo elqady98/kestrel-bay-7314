@@ -74,8 +74,14 @@ puts `ServerConstAdapter` (`$_SERVER`) ahead of `EnvConstAdapter` (`$_ENV`), and
 does not have: 3468 tests, 0 failures, 3136 errors, every one of them
 `SQLSTATE[HY000] [1045] Access denied for user 'root' (using password: YES)`, finished in 6 seconds.
 
-**Rule:** the phpunit process gets its database settings from the config file alone. Run it as
-`env -u DB_PASSWORD -u DB_USERNAME -u DB_HOST -u DB_PORT vendor/bin/phpunit -c <config> ...`.
+**Rule (2026-12-15, replaces the earlier `env -u` rule):** the phpunit process and the config file
+must not be two places that can disagree. Each shard writes the connection INTO its own copy of the
+config, from the same job env that everything else reads: `DB_HOST`, `DB_PORT`, `DB_USERNAME`,
+`DB_PASSWORD`, `DB_DATABASE`. Then `force="true"` is harmless, because the config says what the job
+says. The `env -u` form that stood here was the fix for the mysql case and the cause of the next
+failure: stripping the env sent phpunit back to `phpunit.mariadb.xml`'s `erp/erp`, an account the
+service grants on `erp_test` only, and all eight shards died in setup (`Access denied for user
+'erp'@'%' to database 'erp_test_7'`, 8/8 `exit=2` in 9.2s, `tables=0`).
 Read a run with thousands of connection errors as NO RESULT, never as a red suite.
 
 ## 8. force="true" on DB_DATABASE puts every shard on one database
@@ -85,6 +91,20 @@ the shard loop sets for isolation. All eight shards then share `erp_test`, and f
 collide across shards: duplicate-key and foreign-key errors that look like product failures and are
 not. This is where the earlier "312 errors" came from.
 
-**Rule:** each shard writes a runner-local copy of the chosen config with only that one `force`
-removed (`sed` on the `DB_DATABASE` line) and runs `-c phpunit.shard$i.xml`. Engine, host, port and
-credentials stay exactly as the project wrote them, and nothing is committed to the project tree.
+**Rule:** each shard writes a runner-local copy of the chosen config with `DB_DATABASE` set to its
+own database and runs `-c phpunit.shard$i.xml`. Since the connection is written from the job env
+anyway (section 7), the `force` attribute no longer needs to be stripped: the value it forces is
+the value the job wants. Nothing is committed to the project tree.
+
+## 9. In GitHub expressions an empty string is falsy, so `a && '' || b` returns b
+
+The one-credential-set fix needs mysql to connect as `root` with an EMPTY password and mariadb as
+`root`/`root`. The obvious expression is `engine == 'mysql' && '' || 'root'`, and it is wrong:
+GitHub's `&&`/`||` are value-returning, `''` counts as false, so the `||` branch wins and mysql is
+handed the password `root` - the same class of break as section 7, in the other direction.
+
+**Rule:** put the truthy value on the `&&` side: `(engine || 'mariadb') == 'mariadb' && 'root' || ''`.
+Then assert the result where it is used, before the test suite starts: mysql must see an empty
+`DB_PASSWORD` and mariadb must see a non-empty one, and the shard fails loudly if not. The guard is
+tested in `tests/erp-suite-verdict-test.sh`, which also proves PASS is impossible when a shard
+writes no tables, when a shard exits 2, or when a shard never reports.
