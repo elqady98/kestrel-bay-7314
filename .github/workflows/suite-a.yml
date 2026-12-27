@@ -40,7 +40,9 @@ on:
     - cron: '0 1 * * *'
 
 permissions:
-  contents: read
+  # Write is needed for one thing only: the certificate commit on gate-certificates. The
+  # source credential is read-only, so this token cannot reach the private repositories.
+  contents: write
 
 jobs:
   php-suite:
