@@ -52,7 +52,7 @@ on:
     # The 5-minute poll is what actually notices a push in the PRIVATE repo: a workflow in this
     # public repo cannot be triggered by pushes to another repository, and the private repo has
     # no Actions minutes. The daily fire is the safety net.
-    - cron: '*/5 * * * *'
+    - cron: '*/15 * * * *'
     - cron: '0 1 * * *'
 
 permissions:
