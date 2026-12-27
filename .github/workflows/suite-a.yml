@@ -486,19 +486,30 @@ jobs:
           TOTAL=${#FILES[@]}
           echo "suite: tests/Feature only (phpunit.mysql.xml, MariaDB)"
           echo "test files: $TOTAL in $SHARDS shards"
+          # One database per shard. Shards sharing one database leak rows into each other and
+          # report duplicate-key and foreign-key errors that belong to the harness, not the code
+          # (the SQLite run hides this completely: each process gets its own :memory: database).
+          # The connection is written into a runner-local copy of the config, because a job-level
+          # DB_* env lands in $_SERVER and Laravel reads $_SERVER before $_ENV, which would put
+          # every shard back on the one database the config names.
+          php -r '$p = new PDO("mysql:host=127.0.0.1;port=3307", "root", ""); for ($i = 0; $i < 8; $i++) { $d = "flow_builder_v2_test_" . $i; $p->exec("DROP DATABASE IF EXISTS `$d`"); $p->exec("CREATE DATABASE `$d`"); } echo "shard databases created", PHP_EOL;'
           for i in $(seq 0 $((SHARDS-1))); do
             LIST=/tmp/shard-$i.list
             : > "$LIST"
             for ((j=i; j<TOTAL; j+=SHARDS)); do printf '%s\n' "${FILES[$j]}" >> "$LIST"; done
+            SHARD_DB="flow_builder_v2_test_$i"
+            sed "s#name=\"DB_DATABASE\" value=\"[^\"]*\"#name=\"DB_DATABASE\" value=\"$SHARD_DB\"#" \
+              phpunit.mysql.xml > "phpunit.shard$i.xml"
+            grep -q "value=\"$SHARD_DB\"" "phpunit.shard$i.xml" || { echo "shard $i: config does not name its own database - refusing to run"; exit 1; }
             START=$(date +%s)
-            timeout 1500 vendor/bin/phpunit -c phpunit.mysql.xml --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+            timeout 1500 vendor/bin/phpunit -c "phpunit.shard$i.xml" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
             RC=$?
             if ! grep -qE '^(Tests: |OK \(|OK, but|No tests executed)' "/tmp/phpunit-$i.out"; then
               # The process was killed rather than the tests failing (seen as "Premature end of
               # PHP process"). Killing is random, so one retry separates a kill from a real failure.
               echo "shard $i: no summary (exit=$RC) - retrying once"
               rm -f "/tmp/junit-$i.xml"
-              timeout 1500 vendor/bin/phpunit -c phpunit.mysql.xml --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
+              timeout 1500 vendor/bin/phpunit -c "phpunit.shard$i.xml" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
               RC=$?
             fi
             SECS=$(( $(date +%s) - START ))
