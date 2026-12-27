@@ -211,7 +211,7 @@ jobs:
             find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           fi
           mkdir -p ci-reports
-          for f in /tmp/jr/*.xml; do cp "$f" "ci-reports/${COMMIT_SHA}-$(basename "$f")"; done
+          for f in /tmp/jr/*.xml; do cp "$f" "ci-reports/sqlite-${COMMIT_SHA}-$(basename "$f")"; done
           git add ci-reports
           if git -c user.name="ci reports" -c user.email="ci-reports@users.noreply.github.com" \
                commit -q -m "junit: ${COMMIT_SHA}" -- ci-reports; then
@@ -537,7 +537,7 @@ jobs:
             find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           fi
           mkdir -p ci-reports
-          for f in /tmp/jr/*.xml; do cp "$f" "ci-reports/${COMMIT_SHA}-$(basename "$f")"; done
+          for f in /tmp/jr/*.xml; do cp "$f" "ci-reports/mysql-${COMMIT_SHA}-$(basename "$f")"; done
           git add ci-reports
           if git -c user.name="ci reports" -c user.email="ci-reports@users.noreply.github.com" \
                commit -q -m "junit: ${COMMIT_SHA}" -- ci-reports; then
