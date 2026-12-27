@@ -27,16 +27,6 @@ on:
         description: branch or commit sha for the flutter job (apps + shared package)
         required: false
         default: merge/chat-into-admin
-      show_failing_names:
-        description: print failing test names (class::method, data sets stripped)
-        type: boolean
-        required: false
-        default: false
-      show_failure_messages:
-        description: print the first lines of each failure message, with long numbers masked
-        type: boolean
-        required: false
-        default: false
   # No push trigger on purpose. A push to THIS repository says nothing about the private one, so
   # every push run measured the private repo's main with default inputs and turned into a number
   # that travelled as if it were a verdict: 12 of the 31 runs created on 2026-12-15 were push runs,
@@ -62,8 +52,10 @@ jobs:
     env:
       PRIVATE_REPO: ${{ secrets.SRC_REPO }}
       REF: ${{ inputs.ref || 'main' }}
-      SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
-      SHOW_MESSAGES: ${{ inputs.show_failure_messages && 'true' || 'false' }}
+      # Test names and failure messages never go to this public log: they map the private
+      # code. The junit report is pushed to the private repo instead.
+      SHOW_NAMES: 'false'
+      SHOW_MESSAGES: 'false'
     steps:
       - name: Set the read-only source credential
         env:
@@ -347,8 +339,10 @@ jobs:
     env:
       PRIVATE_REPO: ${{ secrets.SRC_REPO }}
       REF: ${{ inputs.ref || 'main' }}
-      SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
-      SHOW_MESSAGES: ${{ inputs.show_failure_messages && 'true' || 'false' }}
+      # Test names and failure messages never go to this public log: they map the private
+      # code. The junit report is pushed to the private repo instead.
+      SHOW_NAMES: 'false'
+      SHOW_MESSAGES: 'false'
     steps:
       - name: Set the read-only source credential
         env:
@@ -619,8 +613,10 @@ jobs:
       PRIVATE_REPO: ${{ secrets.SRC_REPO }}
       REF: ${{ inputs.flutter_ref || secrets.FLUTTER_REF }}
       SHARED_PKG: ${{ secrets.SRC_SHARED_PKG }}
-      SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
-      SHOW_MESSAGES: ${{ inputs.show_failure_messages && 'true' || 'false' }}
+      # Test names and failure messages never go to this public log: they map the private
+      # code. The junit report is pushed to the private repo instead.
+      SHOW_NAMES: 'false'
+      SHOW_MESSAGES: 'false'
     steps:
       - name: Set the read-only source credential
         env:
