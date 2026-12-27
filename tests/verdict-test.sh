@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Proves the erp-suite verdict cannot lie, that the certificate carries the four fields it is
+# Proves the suite-b verdict cannot lie, that the certificate carries the four fields it is
 # worthless without, and that the credential guard catches the opposite-direction break.
 #
 # The disease this guards against is real and happened twice:
 #   2026-12-15  a9ea574 stripped DB_* from phpunit's env to fix mysql's empty password and
 #               broke mariadb instead: 8/8 shards exited 2 in 9.2s, wrote no tables, and the
 #               report still printed a verdict ("3468 tests, 3136 errors").
-# Needs only bash + python3. Run from anywhere:  bash tests/erp-suite-verdict-test.sh
+# Needs only bash + python3. Run from anywhere:  bash tests/verdict-test.sh
 set -u
 cd "$(dirname "$0")/.." || exit 1
-WF=.github/workflows/erp-suite.yml
+WF=.github/workflows/suite-b.yml
 TMP=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMP"' EXIT
 FAILED=0
@@ -151,7 +151,7 @@ for i in 0 1 2 3 4 5 6 7; do mkjunit "$i" 0; done
 printf '0\n' > /tmp/unfinished.count
 printf '162\n' > /tmp/db_tables.min
 ( cd "$TMP" && COMMIT_SHA=$CERT_SHA HEAD_SHA=$CERT_SHA REF=fix/permission-catalog-memo DB_ENGINE=mariadb \
-    GITHUB_RUN_ID=1 GITHUB_REPOSITORY=elqady98/kestrel-bay-7314 python3 "$TMP/report.py" >/dev/null 2>&1 )
+    GITHUB_RUN_ID=1 GITHUB_REPOSITORY=owner/repo python3 "$TMP/report.py" >/dev/null 2>&1 )
 LINE=$(head -1 "$TMP/state/certificate" 2>/dev/null)
 for want in "commit=$CERT_SHA" "engine=mariadb" "shards_done=8/8" "db_tables=162" "run_id=1"; do
   case "$LINE" in *"$want"*) say "  ok   certificate line has $want" ;; *) bad "certificate line is missing $want: $LINE" ;; esac
@@ -160,10 +160,10 @@ rm -f "$TMP/state/certificate"
 printf '0\n' > /tmp/unfinished.count
 printf '0\n' > /tmp/db_tables.min
 ( cd "$TMP" && COMMIT_SHA=$CERT_SHA HEAD_SHA=$CERT_SHA REF=fix/permission-catalog-memo DB_ENGINE=mariadb \
-    GITHUB_RUN_ID=1 GITHUB_REPOSITORY=elqady98/kestrel-bay-7314 python3 "$TMP/report.py" >/dev/null 2>&1 )
+    GITHUB_RUN_ID=1 GITHUB_REPOSITORY=owner/repo python3 "$TMP/report.py" >/dev/null 2>&1 )
 [ -f "$TMP/state/certificate" ] && bad "a NO RESULT round wrote a certificate" \
   || say "  ok   NO RESULT writes no certificate"
 
 say ""
-if [ "$FAILED" -eq 0 ]; then say "ERP SUITE VERDICT: ALL CASES HOLD"; exit 0; fi
-say "ERP SUITE VERDICT: $FAILED CASE(S) BROKEN"; exit 1
+if [ "$FAILED" -eq 0 ]; then say "SUITE VERDICT: ALL CASES HOLD"; exit 0; fi
+say "SUITE VERDICT: $FAILED CASE(S) BROKEN"; exit 1

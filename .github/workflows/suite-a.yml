@@ -1,4 +1,4 @@
-name: otlbx suite
+name: suite a
 
 # This repository holds no project code. The workflow clones the private repo at run time
 # with a read-only deploy key and runs the full PHP suite there. It cannot push anywhere:
@@ -10,7 +10,6 @@ name: otlbx suite
 # is re-run on the next fire until a new commit passes.
 #
 # HARD RULE for every step that touches a secret: never print it, never upload it.
-# No echo, no cat, no set -x, no artifact, no log line that contains OTLBX_DEPLOY_KEY /
 # ERP_DEPLOY_KEY or the key it decodes to. This repository is public, and it holds the secrets
 # that can read the private repos: a write path into this repo is a read path into those.
 #
@@ -61,22 +60,18 @@ jobs:
       cancel-in-progress: true
     timeout-minutes: 120
     env:
-      PRIVATE_REPO: elqady98/delivery-marketplace-laravel-ci
+      PRIVATE_REPO: ${{ secrets.SRC_REPO }}
       REF: ${{ inputs.ref || 'main' }}
       SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
       SHOW_MESSAGES: ${{ inputs.show_failure_messages && 'true' || 'false' }}
     steps:
-      - name: Load the read-only deploy key
+      - name: Set the read-only source credential
         env:
-          KEY_B64: ${{ secrets.OTLBX_DEPLOY_KEY }}
+          SRC_TOKEN: ${{ secrets.SRC_TOKEN }}
         run: |
           set -euo pipefail
-          [ -n "$KEY_B64" ] || { echo "secret OTLBX_DEPLOY_KEY is empty"; exit 1; }
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s' "$KEY_B64" | base64 -d > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
-          chmod 600 ~/.ssh/known_hosts
+          [ -n "$SRC_TOKEN" ] || { echo "SRC_TOKEN is empty"; exit 1; }
+          git config --global url."https://x-access-token:${SRC_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Read the private repo HEAD (no clone)
         run: |
@@ -84,8 +79,8 @@ jobs:
           if [ "${#REF}" -eq 40 ] && ! printf '%s' "$REF" | grep -q '[^0-9a-f]'; then
             SHA=$REF
           else
-            SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
-            [ -n "$SHA" ] || SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+            SHA=$(git ls-remote "https://github.com/${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
+            [ -n "$SHA" ] || SHA=$(git ls-remote "https://github.com/${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
           fi
           if [ -z "$SHA" ] && printf '%s' "$REF" | grep -qE '^[0-9a-f]{7,39}$'; then
             echo "\"$REF\" looks like a short sha; pass a full 40-character sha or a branch name"
@@ -132,8 +127,8 @@ jobs:
         if: steps.decide.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          if ! git clone --depth 1 --branch "$REF" "git@github.com:${PRIVATE_REPO}.git" src 2>/dev/null; then
-            git clone "git@github.com:${PRIVATE_REPO}.git" src
+          if ! git clone --depth 1 --branch "$REF" "https://github.com/${PRIVATE_REPO}.git" src 2>/dev/null; then
+            git clone "https://github.com/${PRIVATE_REPO}.git" src
             git -C src checkout --detach "$REF"
           fi
           cd src
@@ -350,22 +345,18 @@ jobs:
           --health-timeout=5s
           --health-retries=20
     env:
-      PRIVATE_REPO: elqady98/delivery-marketplace-laravel-ci
+      PRIVATE_REPO: ${{ secrets.SRC_REPO }}
       REF: ${{ inputs.ref || 'main' }}
       SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
       SHOW_MESSAGES: ${{ inputs.show_failure_messages && 'true' || 'false' }}
     steps:
-      - name: Load the read-only deploy key
+      - name: Set the read-only source credential
         env:
-          KEY_B64: ${{ secrets.OTLBX_DEPLOY_KEY }}
+          SRC_TOKEN: ${{ secrets.SRC_TOKEN }}
         run: |
           set -euo pipefail
-          [ -n "$KEY_B64" ] || { echo "secret OTLBX_DEPLOY_KEY is empty"; exit 1; }
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s' "$KEY_B64" | base64 -d > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
-          chmod 600 ~/.ssh/known_hosts
+          [ -n "$SRC_TOKEN" ] || { echo "SRC_TOKEN is empty"; exit 1; }
+          git config --global url."https://x-access-token:${SRC_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Read the private repo HEAD (no clone)
         run: |
@@ -373,8 +364,8 @@ jobs:
           if [ "${#REF}" -eq 40 ] && ! printf '%s' "$REF" | grep -q '[^0-9a-f]'; then
             SHA=$REF
           else
-            SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
-            [ -n "$SHA" ] || SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+            SHA=$(git ls-remote "https://github.com/${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
+            [ -n "$SHA" ] || SHA=$(git ls-remote "https://github.com/${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
           fi
           if [ -z "$SHA" ] && printf '%s' "$REF" | grep -qE '^[0-9a-f]{7,39}$'; then
             echo "\"$REF\" looks like a short sha; pass a full 40-character sha or a branch name"
@@ -421,8 +412,8 @@ jobs:
         if: steps.decide.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          if ! git clone --depth 1 --branch "$REF" "git@github.com:${PRIVATE_REPO}.git" src 2>/dev/null; then
-            git clone "git@github.com:${PRIVATE_REPO}.git" src
+          if ! git clone --depth 1 --branch "$REF" "https://github.com/${PRIVATE_REPO}.git" src 2>/dev/null; then
+            git clone "https://github.com/${PRIVATE_REPO}.git" src
             git -C src checkout --detach "$REF"
           fi
           cd src
@@ -625,22 +616,19 @@ jobs:
       cancel-in-progress: true
     timeout-minutes: 180
     env:
-      PRIVATE_REPO: elqady98/delivery-marketplace-laravel-ci
-      REF: ${{ inputs.flutter_ref || 'merge/chat-into-admin' }}
+      PRIVATE_REPO: ${{ secrets.SRC_REPO }}
+      REF: ${{ inputs.flutter_ref || secrets.FLUTTER_REF }}
+      SHARED_PKG: ${{ secrets.SRC_SHARED_PKG }}
       SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
       SHOW_MESSAGES: ${{ inputs.show_failure_messages && 'true' || 'false' }}
     steps:
-      - name: Load the read-only deploy key
+      - name: Set the read-only source credential
         env:
-          KEY_B64: ${{ secrets.OTLBX_DEPLOY_KEY }}
+          SRC_TOKEN: ${{ secrets.SRC_TOKEN }}
         run: |
           set -euo pipefail
-          [ -n "$KEY_B64" ] || { echo "secret OTLBX_DEPLOY_KEY is empty"; exit 1; }
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s' "$KEY_B64" | base64 -d > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
-          chmod 600 ~/.ssh/known_hosts
+          [ -n "$SRC_TOKEN" ] || { echo "SRC_TOKEN is empty"; exit 1; }
+          git config --global url."https://x-access-token:${SRC_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Read the private repo HEAD (no clone)
         run: |
@@ -648,8 +636,8 @@ jobs:
           if [ "${#REF}" -eq 40 ] && ! printf '%s' "$REF" | grep -q '[^0-9a-f]'; then
             SHA=$REF
           else
-            SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
-            [ -n "$SHA" ] || SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+            SHA=$(git ls-remote "https://github.com/${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
+            [ -n "$SHA" ] || SHA=$(git ls-remote "https://github.com/${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
           fi
           if [ -z "$SHA" ] && printf '%s' "$REF" | grep -qE '^[0-9a-f]{7,39}$'; then
             echo "\"$REF\" looks like a short sha; pass a full 40-character sha or a branch name"
@@ -696,8 +684,8 @@ jobs:
         if: steps.decide.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          if ! git clone --depth 1 --branch "$REF" "git@github.com:${PRIVATE_REPO}.git" src 2>/dev/null; then
-            git clone "git@github.com:${PRIVATE_REPO}.git" src
+          if ! git clone --depth 1 --branch "$REF" "https://github.com/${PRIVATE_REPO}.git" src 2>/dev/null; then
+            git clone "https://github.com/${PRIVATE_REPO}.git" src
             git -C src checkout --detach "$REF"
           fi
           cd src
@@ -732,8 +720,8 @@ jobs:
           # repo root or at mobile/, so pub get only works inside each project.
           # tool/test.sh is the repo's own runner: it pins TZ=UTC, which is what the goldens were
           # generated in. Calling flutter test directly makes goldens fail by the UTC offset.
-          for app in packages/otlbx_shared apps/customer apps/driver apps/admin; do
-            NAME=$(basename "$app")
+          for app in "$SHARED_PKG" apps/customer apps/driver apps/admin; do
+            NAME=$(basename "$app"); [ "$app" = "$SHARED_PKG" ] && NAME=shared
             echo "== $NAME =="
             ( cd "$app" && flutter pub get > "/tmp/pubget-$NAME.out" 2>&1 )
             PG=$?
@@ -769,7 +757,7 @@ jobs:
               names = []
               messages = []
               apps = []
-              for app in ("customer", "driver", "admin", "otlbx_shared"):
+              for app in ("customer", "driver", "admin", "shared"):
                   path = "/tmp/flutter-%s.json" % app
                   if not os.path.exists(path):
                       apps.append((app, "no run", 0, 0))

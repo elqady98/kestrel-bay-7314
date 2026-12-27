@@ -1,4 +1,4 @@
-name: gate static
+name: static checks
 
 # The three static checks the gate now runs before the shards, measured with REAL php against the
 # real tree: does every php file parse, is a method defined twice in one class, is a uri registered
@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PRIVATE_REPO: elqady4/otlbx-erp
+      PRIVATE_REPO: ${{ secrets.SRC_REPO_B }}
       REF: ${{ inputs.ref || 'main' }}
       CHECKS_REF: ${{ inputs.checks_ref || 'ci/canonical-gate' }}
       SHOW_NAMES: ${{ inputs.show_names && 'true' || 'false' }}

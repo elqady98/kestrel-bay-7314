@@ -1,4 +1,4 @@
-name: erp migrations
+name: suite b migrations
 
 # One question only: do the migrations run clean on a fresh MariaDB, with no tests involved?
 # The suite answers a different question (does the code behave), and a suite failure says nothing
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: erp-migrations-${{ github.ref }}-${{ inputs.ref || 'scheduled' }}
+  group: suite-b-migrations-${{ github.ref }}-${{ inputs.ref || 'scheduled' }}
   cancel-in-progress: false
 
 jobs:
@@ -42,7 +42,7 @@ jobs:
           --health-timeout=5s
           --health-retries=20
     env:
-      PRIVATE_REPO: elqady4/otlbx-erp
+      PRIVATE_REPO: ${{ secrets.SRC_REPO_B }}
       REF: ${{ inputs.ref || 'main' }}
       DB_CONNECTION: mysql
       DB_HOST: 127.0.0.1

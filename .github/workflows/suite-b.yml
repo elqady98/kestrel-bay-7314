@@ -1,4 +1,4 @@
-name: erp suite
+name: suite b
 
 # This repository holds no project code. The workflow clones the private repo at run time with a
 # read-only deploy key and runs the full PHP suite there, on MariaDB by default (the engine
@@ -12,7 +12,6 @@ name: erp suite
 # run that failed -> the full suite runs. A red run stays red until a new commit passes.
 #
 # HARD RULE for every step that touches a secret: never print it, never upload it.
-# No echo, no cat, no set -x, no artifact, no log line that contains OTLBX_DEPLOY_KEY /
 # ERP_DEPLOY_KEY or the key it decodes to. This repository is public, and it holds the secrets
 # that can read the private repos: a write path into this repo is a read path into those.
 #
@@ -65,7 +64,7 @@ jobs:
   php-suite:
     runs-on: ubuntu-latest
     concurrency:
-      group: erp-php-suite-${{ github.ref }}-${{ inputs.ref || 'scheduled' }}
+      group: suite-b-${{ github.ref }}-${{ inputs.ref || 'scheduled' }}
       cancel-in-progress: false
     timeout-minutes: 180
     services:
@@ -93,7 +92,7 @@ jobs:
           --health-timeout=5s
           --health-retries=20
     env:
-      PRIVATE_REPO: elqady4/otlbx-erp
+      PRIVATE_REPO: ${{ secrets.SRC_REPO_B }}
       REF: ${{ inputs.ref || 'main' }}
       SHOW_NAMES: ${{ inputs.show_failing_names && 'true' || 'false' }}
       SHOW_MESSAGES: ${{ inputs.show_failure_messages && 'true' || 'false' }}
@@ -153,8 +152,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: state
-          key: erp-suite-state-${{ env.REF_SLUG }}-${{ github.run_id }}
-          restore-keys: erp-suite-state-${{ env.REF_SLUG }}-
+          key: suite-b-state-${{ env.REF_SLUG }}-${{ github.run_id }}
+          restore-keys: suite-b-state-${{ env.REF_SLUG }}-
 
       - name: Decide whether this commit needs a run
         id: decide
@@ -532,4 +531,4 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: state
-          key: erp-suite-state-${{ env.REF_SLUG }}-${{ github.run_id }}
+          key: suite-b-state-${{ env.REF_SLUG }}-${{ github.run_id }}

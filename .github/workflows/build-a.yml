@@ -10,10 +10,6 @@
 # has to leave the runner, and an artifact is the narrowest way to let it.
 #
 # Secrets this workflow needs (Settings -> Secrets and variables -> Actions):
-#   OTLBX_DEPLOY_KEY         read-only deploy key on the private repo (already present)
-#   OTLBX_KEYSTORE_B64       otlbx-release.jks, base64 encoded
-#   OTLBX_KEYSTORE_PASSWORD  the store password for that keystore
-# The key alias is not a secret (it is `otlbx`, published in the release notes).
 #
 # No step prints a secret: no `set -x`, no `echo` of any value from `secrets.*`, and the keystore is
 # only ever written to a file under $RUNNER_TEMP.
@@ -22,7 +18,7 @@
 # fingerprint is the one assetlinks.json publishes - a wrong key does not fail a build, it breaks
 # app links on installed phones months later.
 
-name: build apk
+name: build a
 
 on:
   workflow_dispatch:
@@ -45,7 +41,7 @@ on:
         required: false
         default: ''
       no_shrink:
-        description: 'build with R8/shrinking off (sets OTLBX_NO_SHRINK=true, which the project reads); for diagnosing minification'
+        description: 'build with shrinking off (for diagnosing minification)'
         type: boolean
         default: false
       customer_ref:
@@ -69,7 +65,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PRIVATE_REPO: elqady98/delivery-marketplace-laravel-ci
+  PRIVATE_REPO: ${{ secrets.SRC_REPO }}
+  SHARED_PKG: ${{ secrets.SRC_SHARED_PKG }}
   EXPECTED_CERT_SHA256: 3a85a76121307b3a3094697a3726b9712b52a6006e006572d9da560d7ce67060
 
 jobs:
@@ -77,17 +74,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - name: Load the read-only deploy key
+      - name: Set the read-only source credential
         env:
-          KEY_B64: ${{ secrets.OTLBX_DEPLOY_KEY }}
+          SRC_TOKEN: ${{ secrets.SRC_TOKEN }}
         run: |
           set -euo pipefail
-          [ -n "$KEY_B64" ] || { echo "secret OTLBX_DEPLOY_KEY is empty"; exit 1; }
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s' "$KEY_B64" | base64 -d > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
-          chmod 600 ~/.ssh/known_hosts
+          [ -n "$SRC_TOKEN" ] || { echo "SRC_TOKEN is empty"; exit 1; }
+          git config --global url."https://x-access-token:${SRC_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Resolve the ref to a full sha
         env:
@@ -97,8 +90,8 @@ jobs:
           if [ "${#REF}" -eq 40 ] && ! printf '%s' "$REF" | grep -q '[^0-9a-f]'; then
             SHA=$REF
           else
-            SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
-            [ -n "$SHA" ] || SHA=$(git ls-remote "git@github.com:${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
+            SHA=$(git ls-remote "https://github.com/${PRIVATE_REPO}.git" "refs/heads/${REF}" | cut -f1 | head -1)
+            [ -n "$SHA" ] || SHA=$(git ls-remote "https://github.com/${PRIVATE_REPO}.git" "$REF" | cut -f1 | head -1)
           fi
           if [ -z "$SHA" ] && printf '%s' "$REF" | grep -qE '^[0-9a-f]{7,39}$'; then
             echo "\"$REF\" looks like a short sha; pass a full 40-character sha or a branch name"
@@ -111,7 +104,7 @@ jobs:
       - name: Clone the private repo (read-only)
         run: |
           set -euo pipefail
-          git clone --quiet "git@github.com:${PRIVATE_REPO}.git" /tmp/app
+          git clone --quiet "https://github.com/${PRIVATE_REPO}.git" /tmp/app
           cd /tmp/app
           git checkout --quiet "$APP_SHA"
           echo "cloned $APP_SHA"
@@ -138,7 +131,7 @@ jobs:
           # own runner and pins TZ=UTC, which is the timezone the goldens were generated in;
           # calling flutter test directly makes goldens fail by the UTC offset.
           FAIL=0
-          for proj in packages/otlbx_shared apps/customer apps/driver apps/admin; do
+          for proj in "$SHARED_PKG" apps/customer apps/driver apps/admin; do
             NAME=$(basename "$proj")
             echo "== gate $NAME"
             ( cd "$proj" && flutter pub get > "/tmp/pubget-$NAME.out" 2>&1 ) || {
@@ -170,18 +163,18 @@ jobs:
           OTLBX_KEYSTORE_PASSWORD: ${{ secrets.OTLBX_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          [ -n "$KEYSTORE_B64" ] || { echo "secret OTLBX_KEYSTORE_B64 is empty: add the base64 of otlbx-release.jks"; exit 1; }
+          [ -n "$KEYSTORE_B64" ] || { echo "secret OTLBX_KEYSTORE_B64 is empty: add the base64 of release.jks"; exit 1; }
           [ -n "$OTLBX_KEYSTORE_PASSWORD" ] || { echo "secret OTLBX_KEYSTORE_PASSWORD is empty"; exit 1; }
           mkdir -p "$RUNNER_TEMP/keys"
-          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keys/otlbx-release.jks"
-          chmod 600 "$RUNNER_TEMP/keys/otlbx-release.jks"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keys/release.jks"
+          chmod 600 "$RUNNER_TEMP/keys/release.jks"
           # `keytool -list` without -v prints "alias, date, PrivateKeyEntry" and never the words
           # "Alias name" / "Entry type", so grepping for those made a good keystore look broken
           # (run #1 failed here with the correct keystore and the correct password).
           # Check the exit status, then read -v output for the entry type, and require the
           # certificate fingerprint to be the release key's.
           if ! keytool -list -v \
-                 -keystore "$RUNNER_TEMP/keys/otlbx-release.jks" \
+                 -keystore "$RUNNER_TEMP/keys/release.jks" \
                  -storepass:env OTLBX_KEYSTORE_PASSWORD \
                  -alias otlbx > "$RUNNER_TEMP/keys/keytool.txt" 2>&1; then
             echo "the keystore did not open with the stored password"; exit 1
@@ -195,7 +188,7 @@ jobs:
 
       - name: Build the release APK(s)
         env:
-          OTLBX_KEYSTORE_FILE: ${{ runner.temp }}/keys/otlbx-release.jks
+          OTLBX_KEYSTORE_FILE: ${{ runner.temp }}/keys/release.jks
           OTLBX_KEYSTORE_PASSWORD: ${{ secrets.OTLBX_KEYSTORE_PASSWORD }}
           OTLBX_KEY_ALIAS: otlbx
           WHICH: ${{ inputs.app }}
@@ -225,7 +218,7 @@ jobs:
             fi
             APP_SHA_ACTUAL=$(git rev-parse HEAD)
             echo "=== building $app at $APP_SHA_ACTUAL"
-            ( cd mobile/packages/otlbx_shared && flutter pub get > /dev/null ) || { echo "$app: pub get failed for the shared package"; exit 1; }
+            ( cd "mobile/$SHARED_PKG" && flutter pub get > /dev/null ) || { echo "$app: pub get failed for the shared package"; exit 1; }
             ( cd "mobile/apps/$app" && flutter pub get > /dev/null ) || { echo "$app: pub get failed"; exit 1; }
             # Run #3 died with java.lang.OutOfMemoryError: Java heap space in assembleRelease, and the
             # run before it burned 58 minutes in the same task. Raise the Gradle daemon heap in the
@@ -253,7 +246,7 @@ jobs:
             ( cd "mobile/apps/$app" && flutter build apk --release $EXTRA ) 2>&1 | tail -12
             APK="mobile/apps/$app/build/app/outputs/flutter-apk/app-release.apk"
             [ -f "$APK" ] || { echo "$app: no APK produced"; exit 1; }
-            cp "$APK" "/tmp/dist/otlbx-$app-${APP_SHA_ACTUAL:0:8}.apk"
+            cp "$APK" "/tmp/dist/app-$app-${APP_SHA_ACTUAL:0:8}.apk"
           done
           ls -l /tmp/dist
 
@@ -297,7 +290,7 @@ jobs:
       - name: Upload the APKs as artifacts (never as release assets)
         uses: actions/upload-artifact@v4
         with:
-          name: otlbx-apk-${{ github.run_number }}
+          name: apks-${{ github.run_number }}
           path: /tmp/dist/*.apk
           if-no-files-found: error
           retention-days: 7
