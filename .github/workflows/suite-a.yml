@@ -555,6 +555,16 @@ jobs:
             sed "s#name=\"DB_DATABASE\" value=\"[^\"]*\"#name=\"DB_DATABASE\" value=\"$SHARD_DB\"#" \
               phpunit.mysql.xml > "phpunit.shard$i.xml"
             grep -q "value=\"$SHARD_DB\"" "phpunit.shard$i.xml" || { echo "shard $i: config does not name its own database - refusing to run"; exit 1; }
+            # The suite's base TestCase does not use RefreshDatabase: it guards the connection and
+            # expects the database to be migrated already (the server gate migrates its databases
+            # before it shards). Without this every test fails with "Base table or view not found".
+            if ! DB_CONNECTION=mysql DB_HOST=127.0.0.1 DB_PORT=3307 DB_USERNAME=root DB_PASSWORD= \
+                 DB_DATABASE="$SHARD_DB" php artisan migrate --force --no-interaction > "/tmp/migrate-$i.out" 2>&1; then
+              echo "shard $i: migration failed - NO RESULT for this shard"
+              tail -5 "/tmp/migrate-$i.out" | sed 's/[0-9]\{3,\}/#/g' | cut -c1-160
+              continue
+            fi
+            echo "shard $i: migrated $(grep -c 'DONE' "/tmp/migrate-$i.out" || true) migrations"
             START=$(date +%s)
             timeout 1500 vendor/bin/phpunit -c "phpunit.shard$i.xml" --colors=never --log-junit "/tmp/junit-$i.xml" $(cat "$LIST") > "/tmp/phpunit-$i.out" 2>&1
             RC=$?
