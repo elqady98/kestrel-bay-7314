@@ -418,6 +418,11 @@ jobs:
       # code. The junit report is pushed to the private repo instead.
       SHOW_NAMES: 'false'
       SHOW_MESSAGES: 'false'
+      # The suite's own guard refuses a mysql connection unless this flag is set and the
+      # database is named with the project's gate/test prefix. The flag name is fixed by
+      # the suite; the prefix is a secret so the name stays out of this public file.
+      OTLBX_ALLOW_MYSQL_TESTS: '1'
+      DB_PREFIX: ${{ secrets.DB_PREFIX }}
     steps:
       - name: Set the read-only source credential
         env:
@@ -540,12 +545,12 @@ jobs:
           # The connection is written into a runner-local copy of the config, because a job-level
           # DB_* env lands in $_SERVER and Laravel reads $_SERVER before $_ENV, which would put
           # every shard back on the one database the config names.
-          php -r '$p = new PDO("mysql:host=127.0.0.1;port=3307", "root", ""); for ($i = 0; $i < 8; $i++) { $d = "flow_builder_v2_test_" . $i; $p->exec("DROP DATABASE IF EXISTS `$d`"); $p->exec("CREATE DATABASE `$d`"); } echo "shard databases created", PHP_EOL;'
+          php -r '$prefix = getenv("DB_PREFIX"); if (!$prefix) { fwrite(STDERR, "DB_PREFIX is empty\n"); exit(1); } $p = new PDO("mysql:host=127.0.0.1;port=3307", "root", ""); for ($i = 0; $i < 8; $i++) { $d = $prefix . "_" . $i; $p->exec("DROP DATABASE IF EXISTS `$d`"); $p->exec("CREATE DATABASE `$d`"); } echo "shard databases created", PHP_EOL;'
           for i in $(seq 0 $((SHARDS-1))); do
             LIST=/tmp/shard-$i.list
             : > "$LIST"
             for ((j=i; j<TOTAL; j+=SHARDS)); do printf '%s\n' "${FILES[$j]}" >> "$LIST"; done
-            SHARD_DB="flow_builder_v2_test_$i"
+            SHARD_DB="${DB_PREFIX}_$i"
             sed "s#name=\"DB_DATABASE\" value=\"[^\"]*\"#name=\"DB_DATABASE\" value=\"$SHARD_DB\"#" \
               phpunit.mysql.xml > "phpunit.shard$i.xml"
             grep -q "value=\"$SHARD_DB\"" "phpunit.shard$i.xml" || { echo "shard $i: config does not name its own database - refusing to run"; exit 1; }
