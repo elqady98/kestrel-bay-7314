@@ -194,6 +194,33 @@ jobs:
           grep -m3 -E '^(PHP Fatal error|PHP Parse error|Fatal error|Uncaught)' /tmp/phpunit-*.out 2>/dev/null | cut -c1-200 || true
           exit 0
 
+      - name: Send the junit report to the private repo
+        if: always() && steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          ls /tmp/junit-*.xml >/dev/null 2>&1 || { echo "no junit files on the runner"; exit 0; }
+          rm -rf /tmp/jr /tmp/reports && mkdir -p /tmp/jr && cp /tmp/junit-*.xml /tmp/jr/
+          git clone --quiet "https://github.com/${PRIVATE_REPO}.git" /tmp/reports
+          cd /tmp/reports
+          if git ls-remote --exit-code --heads origin ci-reports >/dev/null 2>&1; then
+            git fetch --quiet --depth 1 origin ci-reports
+            git checkout --quiet -B ci-reports FETCH_HEAD
+          else
+            git checkout --quiet --orphan ci-reports
+            git rm -rq --cached . >/dev/null 2>&1 || true
+            find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          fi
+          mkdir -p ci-reports
+          for f in /tmp/jr/*.xml; do cp "$f" "ci-reports/${COMMIT_SHA}-$(basename "$f")"; done
+          git add ci-reports
+          if git -c user.name="ci reports" -c user.email="ci-reports@users.noreply.github.com" \
+               commit -q -m "junit: ${COMMIT_SHA}" -- ci-reports; then
+            git push --quiet origin ci-reports
+            echo "junit report pushed to the private repo for ${COMMIT_SHA}"
+          else
+            echo "junit report already stored for ${COMMIT_SHA}"
+          fi
+
       - name: Report the numbers
         if: always() && steps.decide.outputs.skip != 'true'
         run: |
@@ -481,6 +508,33 @@ jobs:
           echo "output lines kept on the runner: $(cat /tmp/phpunit-*.out 2>/dev/null | wc -l)"
           grep -m3 -E '^(PHP Fatal error|PHP Parse error|Fatal error|Uncaught)' /tmp/phpunit-*.out 2>/dev/null | cut -c1-200 || true
           exit 0
+
+      - name: Send the junit report to the private repo
+        if: always() && steps.decide.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          ls /tmp/junit-*.xml >/dev/null 2>&1 || { echo "no junit files on the runner"; exit 0; }
+          rm -rf /tmp/jr /tmp/reports && mkdir -p /tmp/jr && cp /tmp/junit-*.xml /tmp/jr/
+          git clone --quiet "https://github.com/${PRIVATE_REPO}.git" /tmp/reports
+          cd /tmp/reports
+          if git ls-remote --exit-code --heads origin ci-reports >/dev/null 2>&1; then
+            git fetch --quiet --depth 1 origin ci-reports
+            git checkout --quiet -B ci-reports FETCH_HEAD
+          else
+            git checkout --quiet --orphan ci-reports
+            git rm -rq --cached . >/dev/null 2>&1 || true
+            find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          fi
+          mkdir -p ci-reports
+          for f in /tmp/jr/*.xml; do cp "$f" "ci-reports/${COMMIT_SHA}-$(basename "$f")"; done
+          git add ci-reports
+          if git -c user.name="ci reports" -c user.email="ci-reports@users.noreply.github.com" \
+               commit -q -m "junit: ${COMMIT_SHA}" -- ci-reports; then
+            git push --quiet origin ci-reports
+            echo "junit report pushed to the private repo for ${COMMIT_SHA}"
+          else
+            echo "junit report already stored for ${COMMIT_SHA}"
+          fi
 
       - name: Report the numbers
         if: always() && steps.decide.outputs.skip != 'true'
