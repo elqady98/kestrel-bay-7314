@@ -291,6 +291,15 @@ jobs:
               crashed = expected - shards_done
               ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
               open("state/status", "w").write(("pass" if ok else "fail") + "\n")
+              line = ("result=%s commit=%s engine=sqlite shards_done=%d/%d db_check=shards_with_junit db_value=%d "
+                      "run_id=%s run=https://github.com/%s/actions/runs/%s ref=%s tests=%d assertions=%d "
+                      "failures=%d errors=%d skipped=%d at=%s") % (
+                  verdict, sha, shards_done, expected, shards_done,
+                  os.environ.get("GITHUB_RUN_ID", "?"), os.environ.get("GITHUB_REPOSITORY", "?"),
+                  os.environ.get("GITHUB_RUN_ID", "?"), os.environ.get("REF", "?"),
+                  tests, assertions, fails, errs, skips,
+                  __import__("datetime").datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"))
+              open("state/certificate", "w").write(line + "\n")
               if ok:
                   verdict = "PASS"
               elif fails > 0 or errs > 0:
@@ -341,6 +350,45 @@ jobs:
         with:
           path: state
           key: suite-state-${{ env.REF_SLUG }}-${{ github.run_id }}
+
+      - name: Publish the certificate
+        if: always() && steps.decide.outputs.skip != 'true'
+        env:
+          CERT_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          if [ ! -f state/certificate ]; then
+            echo "certificate: nothing to publish - no verdict line"
+            exit 0
+          fi
+          LINE=$(head -1 state/certificate)
+          SHA=$(printf '%s\n' "$LINE" | sed -n 's/^.*commit=\([0-9a-f]\{40\}\).*$/\1/p')
+          [ "${#SHA}" -eq 40 ] || { echo "certificate: refusing to publish - no full sha in the line"; exit 1; }
+          case "$LINE" in *engine=sqlite*|*engine=mysql*) ;; *) echo "certificate: refusing to publish - no engine"; exit 1 ;; esac
+          case "$LINE" in *shards_done=8/8*) ;; *) echo "certificate: refusing to publish - shards_done is not 8/8"; exit 1 ;; esac
+          case "$LINE" in *result=PASS*|*result=FAIL*) ;; *) echo "certificate: no verdict, nothing to publish"; exit 0 ;; esac
+          ENGINE=$(printf '%s\n' "$LINE" | sed -n 's/^.*engine=\([a-z]*\).*$/\1/p')
+          rm -rf /tmp/certs
+          git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.git" /tmp/certs
+          cd /tmp/certs
+          if git ls-remote --exit-code --heads origin gate-certificates >/dev/null 2>&1; then
+            git fetch --quiet --depth 1 origin gate-certificates
+            git checkout --quiet -B gate-certificates FETCH_HEAD
+          else
+            echo "certificate: first certificate on this repository, creating the branch"
+            git checkout --quiet --orphan gate-certificates
+            git rm -rq --cached . >/dev/null 2>&1 || true
+            find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          fi
+          mkdir -p certificates
+          printf '%s\n' "$LINE" > "certificates/${SHA}-${ENGINE}.txt"
+          grep -qxF "$LINE" certificates/index.txt 2>/dev/null || printf '%s\n' "$LINE" >> certificates/index.txt
+          git add certificates
+          git -c user.name="gate" -c user.email="gate@users.noreply.github.com" commit -q -m "certificate: $SHA $ENGINE" -- certificates
+          # The token stays out of the URL, so a failed push cannot print it.
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CERT_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="$AUTH" push --quiet origin gate-certificates
+          echo "certificate published: certificates/${SHA}-${ENGINE}.txt"
 
   mysql-suite:
     runs-on: ubuntu-latest
@@ -617,6 +665,15 @@ jobs:
               crashed = expected - shards_done
               ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
               open("state/status", "w").write(("pass" if ok else "fail") + "\n")
+              line = ("result=%s commit=%s engine=mysql shards_done=%d/%d db_check=shards_with_junit db_value=%d "
+                      "run_id=%s run=https://github.com/%s/actions/runs/%s ref=%s tests=%d assertions=%d "
+                      "failures=%d errors=%d skipped=%d at=%s") % (
+                  verdict, sha, shards_done, expected, shards_done,
+                  os.environ.get("GITHUB_RUN_ID", "?"), os.environ.get("GITHUB_REPOSITORY", "?"),
+                  os.environ.get("GITHUB_RUN_ID", "?"), os.environ.get("REF", "?"),
+                  tests, assertions, fails, errs, skips,
+                  __import__("datetime").datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"))
+              open("state/certificate", "w").write(line + "\n")
               if ok:
                   verdict = "PASS"
               elif fails > 0 or errs > 0:
@@ -667,6 +724,45 @@ jobs:
         with:
           path: state
           key: mysql-state-${{ env.REF_SLUG }}-${{ github.run_id }}
+
+      - name: Publish the certificate
+        if: always() && steps.decide.outputs.skip != 'true'
+        env:
+          CERT_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          if [ ! -f state/certificate ]; then
+            echo "certificate: nothing to publish - no verdict line"
+            exit 0
+          fi
+          LINE=$(head -1 state/certificate)
+          SHA=$(printf '%s\n' "$LINE" | sed -n 's/^.*commit=\([0-9a-f]\{40\}\).*$/\1/p')
+          [ "${#SHA}" -eq 40 ] || { echo "certificate: refusing to publish - no full sha in the line"; exit 1; }
+          case "$LINE" in *engine=sqlite*|*engine=mysql*) ;; *) echo "certificate: refusing to publish - no engine"; exit 1 ;; esac
+          case "$LINE" in *shards_done=8/8*) ;; *) echo "certificate: refusing to publish - shards_done is not 8/8"; exit 1 ;; esac
+          case "$LINE" in *result=PASS*|*result=FAIL*) ;; *) echo "certificate: no verdict, nothing to publish"; exit 0 ;; esac
+          ENGINE=$(printf '%s\n' "$LINE" | sed -n 's/^.*engine=\([a-z]*\).*$/\1/p')
+          rm -rf /tmp/certs
+          git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.git" /tmp/certs
+          cd /tmp/certs
+          if git ls-remote --exit-code --heads origin gate-certificates >/dev/null 2>&1; then
+            git fetch --quiet --depth 1 origin gate-certificates
+            git checkout --quiet -B gate-certificates FETCH_HEAD
+          else
+            echo "certificate: first certificate on this repository, creating the branch"
+            git checkout --quiet --orphan gate-certificates
+            git rm -rq --cached . >/dev/null 2>&1 || true
+            find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          fi
+          mkdir -p certificates
+          printf '%s\n' "$LINE" > "certificates/${SHA}-${ENGINE}.txt"
+          grep -qxF "$LINE" certificates/index.txt 2>/dev/null || printf '%s\n' "$LINE" >> certificates/index.txt
+          git add certificates
+          git -c user.name="gate" -c user.email="gate@users.noreply.github.com" commit -q -m "certificate: $SHA $ENGINE" -- certificates
+          # The token stays out of the URL, so a failed push cannot print it.
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CERT_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="$AUTH" push --quiet origin gate-certificates
+          echo "certificate published: certificates/${SHA}-${ENGINE}.txt"
 
   flutter-suite:
     runs-on: ubuntu-latest
