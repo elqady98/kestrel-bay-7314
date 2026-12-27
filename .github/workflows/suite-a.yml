@@ -562,7 +562,9 @@ jobs:
                  DB_DATABASE="$SHARD_DB" php artisan migrate --force --no-interaction > "/tmp/migrate-$i.out" 2>&1; then
               echo "shard $i: migration failed - NO RESULT for this shard"
               echo "  bytes=$(wc -c < "/tmp/migrate-$i.out") lines=$(wc -l < "/tmp/migrate-$i.out")"
-              sed 's/[0-9]\{3,\}/#/g' "/tmp/migrate-$i.out" | grep -v '^$' | head -14 | cut -c1-220
+              sed 's/[0-9]\{3,\}/#/g' "/tmp/migrate-$i.out" | grep -Ei 'FAIL|SQLSTATE|Exception|error|abort' | head -6 | cut -c1-220
+              echo "  --- last lines ---"
+              sed 's/[0-9]\{3,\}/#/g' "/tmp/migrate-$i.out" | grep -v '^$' | tail -8 | cut -c1-220
               continue
             fi
             echo "shard $i: migrated $(grep -c 'DONE' "/tmp/migrate-$i.out" || true) migrations"
