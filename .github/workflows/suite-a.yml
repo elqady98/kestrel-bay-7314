@@ -291,10 +291,11 @@ jobs:
               crashed = expected - shards_done
               ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
               open("state/status", "w").write(("pass" if ok else "fail") + "\n")
+              cert_result = "PASS" if ok else ("FAIL" if (fails > 0 or errs > 0) else "NO RESULT")
               line = ("result=%s commit=%s engine=sqlite shards_done=%d/%d db_check=shards_with_junit db_value=%d "
                       "run_id=%s run=https://github.com/%s/actions/runs/%s ref=%s tests=%d assertions=%d "
                       "failures=%d errors=%d skipped=%d at=%s") % (
-                  verdict, sha, shards_done, expected, shards_done,
+                  cert_result, sha, shards_done, expected, shards_done,
                   os.environ.get("GITHUB_RUN_ID", "?"), os.environ.get("GITHUB_REPOSITORY", "?"),
                   os.environ.get("GITHUB_RUN_ID", "?"), os.environ.get("REF", "?"),
                   tests, assertions, fails, errs, skips,
@@ -670,10 +671,11 @@ jobs:
               crashed = expected - shards_done
               ok = (fails == 0 and errs == 0 and crashed == 0 and tests > 0)
               open("state/status", "w").write(("pass" if ok else "fail") + "\n")
+              cert_result = "PASS" if ok else ("FAIL" if (fails > 0 or errs > 0) else "NO RESULT")
               line = ("result=%s commit=%s engine=mysql shards_done=%d/%d db_check=shards_with_junit db_value=%d "
                       "run_id=%s run=https://github.com/%s/actions/runs/%s ref=%s tests=%d assertions=%d "
                       "failures=%d errors=%d skipped=%d at=%s") % (
-                  verdict, sha, shards_done, expected, shards_done,
+                  cert_result, sha, shards_done, expected, shards_done,
                   os.environ.get("GITHUB_RUN_ID", "?"), os.environ.get("GITHUB_REPOSITORY", "?"),
                   os.environ.get("GITHUB_RUN_ID", "?"), os.environ.get("REF", "?"),
                   tests, assertions, fails, errs, skips,
