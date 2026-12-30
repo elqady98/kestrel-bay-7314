@@ -1,0 +1,1 @@
+result=PASS commit=569a98253a9ecaa551edc7ef7b360e631e0388cb engine=mysql shards_done=8/8 db_check=shards_with_junit db_value=8 run_id=52731572246 run=https://github.com/elqady98/rbx-4471-q/actions/runs/52731572246 ref=main tests=4143 assertions=22708 failures=0 errors=0 skipped=4 at=2026-12-30T10:45:08Z
